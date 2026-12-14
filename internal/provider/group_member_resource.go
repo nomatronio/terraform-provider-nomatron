@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 
@@ -269,20 +271,41 @@ func isGroupMemberNotFound(err error) bool {
 }
 
 func groupMemberExists(ctx context.Context, client *sdk.ClientWithResponses, orgName, groupName, username string) (bool, error) {
-	rsp, err := client.GetOrganizationsOrgSlugGroupsGroupNameMembersWithResponse(ctx, orgName, groupName)
+	// The pinned SDK models the default response and does not expose include.
+	rsp, err := client.GetOrganizationsOrgSlugGroupsGroupNameMembers(ctx, orgName, groupName, func(_ context.Context, req *http.Request) error {
+		query := req.URL.Query()
+		query.Set("include", "users")
+		req.URL.RawQuery = query.Encode()
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
+	defer rsp.Body.Close()
 
-	if rsp.JSON404 != nil {
+	if rsp.StatusCode == http.StatusNotFound {
 		return false, &groupMemberNotFoundError{orgName: orgName, groupName: groupName, username: username}
 	}
-	if rsp.JSON200 == nil {
-		return false, fmt.Errorf("expected 200 response when listing members for group %q in organization %q, got %s", groupName, orgName, rsp.Status())
+	if rsp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("expected 200 response when listing members for group %q in organization %q, got %s", groupName, orgName, rsp.Status)
 	}
 
-	for _, got := range rsp.JSON200.Data {
-		if got == username {
+	var members struct {
+		Data []struct {
+			UserID   string `json:"user_id"`
+			Username string `json:"username"`
+		} `json:"data"`
+	}
+	body, err := io.ReadAll(rsp.Body)
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(body, &members); err != nil {
+		return false, fmt.Errorf("expected group member objects from include=users (verify server support): %w", err)
+	}
+
+	for _, member := range members.Data {
+		if member.Username == username {
 			return true, nil
 		}
 	}
