@@ -74,7 +74,7 @@ func (d *GroupMemberDataSource) Read(ctx context.Context, req datasource.ReadReq
 	if !exists {
 		resp.Diagnostics.AddError(
 			"Group Member Not Found",
-			fmt.Sprintf("No group member %q was found in group %q for organization %q.", data.Username.ValueString(), data.GroupName.ValueString(), data.OrgName.ValueString()),
+			"The configured user is not a member of the group.",
 		)
 		return
 	}
