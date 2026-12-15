@@ -194,34 +194,10 @@ func (r *RoleAssignmentResource) Delete(ctx context.Context, req resource.Delete
 		Domain:  domain,
 	}
 
-	rsp, err := r.client.RemoveRoleWithResponse(ctx, body)
-	if err != nil {
+	rsp, err := r.client.RemoveRole(ctx, body)
+	description := fmt.Sprintf("role assignment %q", state.ID.ValueString())
+	if err := deleteAPIResource(rsp, err, description, http.StatusOK); err != nil {
 		resp.Diagnostics.AddError("Failed To Remove Role Assignment", err.Error())
-		return
-	}
-
-	if rsp.JSON400 != nil {
-		resp.Diagnostics.AddError("Failed To Remove Role Assignment", formatAPIError(rsp.JSON400))
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Remove Role Assignment", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200 response when removing role assignment %q, got %s.", state.ID.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 

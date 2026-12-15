@@ -226,7 +226,7 @@ func (r *GroupResource) Read(ctx context.Context, req resource.ReadRequest, resp
 
 	group, err := readGroup(ctx, r.client, state.OrgName.ValueString(), state.Name.ValueString())
 	if err != nil {
-		if isGroupNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -339,33 +339,10 @@ func (r *GroupResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 		return
 	}
 
-	rsp, err := r.client.DeleteOrganizationsOrgSlugGroupsGroupNameWithResponse(ctx, state.OrgName.ValueString(), state.Name.ValueString())
-	if err != nil {
+	rsp, err := r.client.DeleteOrganizationsOrgSlugGroupsGroupName(ctx, state.OrgName.ValueString(), state.Name.ValueString())
+	subject := fmt.Sprintf("group %q in organization %q", state.Name.ValueString(), state.OrgName.ValueString())
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Group", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Group", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting group %q in organization %q, got %s.", state.Name.ValueString(), state.OrgName.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -380,34 +357,9 @@ func (r *GroupResource) ImportState(ctx context.Context, req resource.ImportStat
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), groupName)...)
 }
 
-type groupNotFoundError struct {
-	orgName string
-	name    string
-}
-
-func (e *groupNotFoundError) Error() string {
-	return fmt.Sprintf("group %q in organization %q not found", e.name, e.orgName)
-}
-
-func isGroupNotFound(err error) bool {
-	_, ok := err.(*groupNotFoundError)
-	return ok
-}
-
 func readGroup(ctx context.Context, client *sdk.ClientWithResponses, orgName, groupName string) (sdk.Group, error) {
-	rsp, err := client.GetOrganizationsOrgSlugGroupsGroupNameWithResponse(ctx, orgName, groupName)
-	if err != nil {
-		return sdk.Group{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.Group{}, &groupNotFoundError{orgName: orgName, name: groupName}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.Group{}, fmt.Errorf("expected 200 response when reading group %q in organization %q, got %s", groupName, orgName, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetOrganizationsOrgSlugGroupsGroupName(ctx, orgName, groupName)
+	return readAPIData[sdk.Group](rsp, err, fmt.Sprintf("group %q in organization %q", groupName, orgName))
 }
 
 func stateFromGroup(base GroupResourceModel, group sdk.Group) (GroupResourceModel, diag.Diagnostics) {

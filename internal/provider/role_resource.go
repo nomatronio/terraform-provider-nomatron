@@ -187,7 +187,7 @@ func (r *RoleResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 
 	role, err := r.readRole(ctx, state.Name.ValueString())
 	if err != nil {
-		if isRoleNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -268,7 +268,7 @@ func (r *RoleResource) Update(ctx context.Context, req resource.UpdateRequest, r
 
 	role, err := r.readRole(ctx, state.Name.ValueString())
 	if err != nil {
-		if isRoleNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -301,29 +301,10 @@ func (r *RoleResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 		return
 	}
 
-	rsp, err := r.client.DeleteRoleWithResponse(ctx, state.Name.ValueString())
-	if err != nil {
+	rsp, err := r.client.DeleteRole(ctx, state.Name.ValueString())
+	subject := fmt.Sprintf("role %q", state.Name.ValueString())
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Role", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK && rsp.StatusCode() != http.StatusNoContent {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting role %q, got %s.", state.Name.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -331,39 +312,9 @@ func (r *RoleResource) ImportState(ctx context.Context, req resource.ImportState
 	resource.ImportStatePassthroughID(ctx, path.Root("name"), req, resp)
 }
 
-type roleNotFoundError struct {
-	name string
-}
-
-func (e *roleNotFoundError) Error() string {
-	return fmt.Sprintf("role %q not found", e.name)
-}
-
-func isRoleNotFound(err error) bool {
-	_, ok := err.(*roleNotFoundError)
-	return ok
-}
-
 func (r *RoleResource) readRole(ctx context.Context, name string) (sdk.RoleDetail, error) {
-	rsp, err := r.client.GetRoleWithResponse(ctx, name)
-	if err != nil {
-		return sdk.RoleDetail{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.RoleDetail{}, &roleNotFoundError{name: name}
-	}
-	if rsp.JSON401 != nil {
-		return sdk.RoleDetail{}, fmt.Errorf("unauthorized: %s", formatAPIError(rsp.JSON401))
-	}
-	if rsp.JSON403 != nil {
-		return sdk.RoleDetail{}, fmt.Errorf("forbidden: %s", formatAPIError(rsp.JSON403))
-	}
-	if rsp.JSON200 == nil {
-		return sdk.RoleDetail{}, fmt.Errorf("expected 200 response when reading role %q, got %s", name, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := r.client.GetRole(ctx, name)
+	return readAPIData[sdk.RoleDetail](rsp, err, fmt.Sprintf("role %q", name))
 }
 
 func stateFromRole(base RoleResourceModel, role sdk.RoleDetail) (RoleResourceModel, diag.Diagnostics) {

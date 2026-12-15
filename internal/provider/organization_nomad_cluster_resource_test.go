@@ -2,8 +2,6 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"testing"
 
@@ -181,102 +179,33 @@ func TestStateFromOrganizationNomadCluster_PreservesNullDescriptionWhenAPIUsesEm
 func TestReadOrganizationClusterUsesListEndpoint(t *testing.T) {
 	t.Parallel()
 
-	clusterID := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-	description := "dev cluster"
+	const clusterID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	tests := []struct {
+		name  string
+		body  string
+		found bool
+	}{
+		{"present", `{"data":[{"id":"` + clusterID + `","name":"dev","description":"dev cluster","connectivity_mode":"direct","scope":"cccccccc-cccc-cccc-cccc-cccccccccccc","skip_verify":true}]}`, true},
+		{"missing from successful list", `{"data":[]}`, false},
+	}
 
-	server := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet {
-			t.Fatalf("unexpected method: %s", req.Method)
-		}
-		if req.URL.Path != "/organizations/coinbase/clusters" {
-			t.Fatalf("unexpected path: %s", req.URL.Path)
-		}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := refreshTestClient(t, func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet || req.URL.Path != "/organizations/example/clusters" {
+					t.Errorf("unexpected request: %s %s", req.Method, req.URL.RequestURI())
+				}
+				return refreshHTTPResponse(req, http.StatusOK, tc.body), nil
+			})
 
-		w.Header().Set("Content-Type", "application/json")
-		err := json.NewEncoder(w).Encode(map[string]interface{}{
-			"data": []map[string]interface{}{
-				{
-					"id":                clusterID,
-					"name":              "dev",
-					"description":       description,
-					"connectivity_mode": "direct",
-					"scope":             "cccccccc-cccc-cccc-cccc-cccccccccccc",
-					"skip_verify":       true,
-				},
-			},
-			"meta": map[string]interface{}{
-				"code":   "OK",
-				"status": "success",
-			},
+			cluster, err := readOrganizationCluster(t.Context(), client, "example", "dev")
+			if tc.found {
+				if err != nil || cluster.Id.String() != clusterID || cluster.Name != "dev" {
+					t.Fatalf("expected cluster %q, got %v and error %v", clusterID, cluster, err)
+				}
+			} else if err == nil || isAPINotFound(err) {
+				t.Fatalf("expected a missing cluster error for a successful list response, got %v", err)
+			}
 		})
-		if err != nil {
-			t.Fatalf("failed to write response: %v", err)
-		}
-	}))
-	defer server.Close()
-
-	client, err := sdk.NewClientWithResponses(server.URL)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	cluster, err := readOrganizationCluster(context.Background(), client, "coinbase", "dev")
-	if err != nil {
-		t.Fatalf("expected cluster, got error: %v", err)
-	}
-
-	if cluster.Id.String() != clusterID {
-		t.Fatalf("unexpected cluster id: %s", cluster.Id.String())
-	}
-	if cluster.Name != "dev" {
-		t.Fatalf("unexpected cluster name: %s", cluster.Name)
-	}
-}
-
-func TestReadOrganizationClusterListEndpointNotFound(t *testing.T) {
-	t.Parallel()
-
-	server := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet {
-			t.Fatalf("unexpected method: %s", req.Method)
-		}
-		if req.URL.Path != "/organizations/coinbase/clusters" {
-			t.Fatalf("unexpected path: %s", req.URL.Path)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		err := json.NewEncoder(w).Encode(map[string]interface{}{
-			"data": []map[string]interface{}{},
-			"meta": map[string]interface{}{
-				"code":   "OK",
-				"status": "success",
-			},
-		})
-		if err != nil {
-			t.Fatalf("failed to write response: %v", err)
-		}
-	}))
-	defer server.Close()
-
-	client, err := sdk.NewClientWithResponses(server.URL)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = readOrganizationCluster(context.Background(), client, "coinbase", "dev")
-	if !isOrganizationNomadClusterNotFound(err) {
-		t.Fatalf("expected not found error, got: %v", err)
-	}
-}
-
-func TestOrganizationNomadClusterNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &organizationNomadClusterNotFoundError{orgName: "platform", name: "primary"}
-	if !isOrganizationNomadClusterNotFound(err) {
-		t.Fatal("expected organizationNomadClusterNotFoundError to be recognized")
-	}
-	if isOrganizationNomadClusterNotFound(errors.New("other")) {
-		t.Fatal("expected non-cluster error to be ignored")
 	}
 }

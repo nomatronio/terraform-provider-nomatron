@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -156,17 +155,5 @@ func TestStateFromOrganizationGitHubConnection(t *testing.T) {
 	}
 	if state.Scope.ValueString() != "org" {
 		t.Fatalf("unexpected scope: %q", state.Scope.ValueString())
-	}
-}
-
-func TestOrganizationGitHubIntegrationNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &organizationGitHubIntegrationNotFoundError{orgName: "platform", name: "primary"}
-	if !isOrganizationGitHubIntegrationNotFound(err) {
-		t.Fatal("expected organizationGitHubIntegrationNotFoundError to be recognized")
-	}
-	if isOrganizationGitHubIntegrationNotFound(errors.New("other")) {
-		t.Fatal("expected non-integration error to be ignored")
 	}
 }

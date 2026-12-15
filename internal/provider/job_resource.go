@@ -298,7 +298,7 @@ func (r *JobResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 
 	job, err := readAppJob(ctx, r.client, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString())
 	if err != nil {
-		if isAppJobNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -388,33 +388,10 @@ func (r *JobResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 		return
 	}
 
-	rsp, err := r.client.DeleteAppJobWithResponse(ctx, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString(), nil)
-	if err != nil {
+	rsp, err := r.client.DeleteAppJob(ctx, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString(), nil)
+	subject := fmt.Sprintf("job %q in app %q in organization %q", state.Slug.ValueString(), state.AppSlug.ValueString(), state.OrgName.ValueString())
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Job", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Job", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting job %q for app %q in org %q, got %s.", state.Slug.ValueString(), state.AppSlug.ValueString(), state.OrgName.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -430,21 +407,6 @@ func (r *JobResource) ImportState(ctx context.Context, req resource.ImportStateR
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("slug"), jobSlug)...)
 }
 
-type appJobNotFoundError struct {
-	orgName string
-	appSlug string
-	jobSlug string
-}
-
-func (e *appJobNotFoundError) Error() string {
-	return fmt.Sprintf("job %q for app %q in org %q not found", e.jobSlug, e.appSlug, e.orgName)
-}
-
-func isAppJobNotFound(err error) bool {
-	_, ok := err.(*appJobNotFoundError)
-	return ok
-}
-
 func parseJobImportID(raw string) (orgName, appSlug, jobSlug string, err error) {
 	parts := strings.SplitN(raw, "/", 3)
 	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
@@ -454,19 +416,8 @@ func parseJobImportID(raw string) (orgName, appSlug, jobSlug string, err error) 
 }
 
 func readAppJob(ctx context.Context, client *sdk.ClientWithResponses, orgName, appSlug, jobSlug string) (sdk.AppJob, error) {
-	rsp, err := client.GetAppJobWithResponse(ctx, orgName, appSlug, jobSlug)
-	if err != nil {
-		return sdk.AppJob{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.AppJob{}, &appJobNotFoundError{orgName: orgName, appSlug: appSlug, jobSlug: jobSlug}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.AppJob{}, fmt.Errorf("expected 200 response when reading job %q for app %q in org %q, got %s", jobSlug, appSlug, orgName, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetAppJob(ctx, orgName, appSlug, jobSlug)
+	return readAPIData[sdk.AppJob](rsp, err, fmt.Sprintf("job %q in app %q in organization %q", jobSlug, appSlug, orgName))
 }
 
 func buildCreateAppJobBody(plan JobResourceModel) (sdk.CreateAppJobJSONRequestBody, diag.Diagnostics) {

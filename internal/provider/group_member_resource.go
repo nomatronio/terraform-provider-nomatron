@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -166,17 +166,12 @@ func (r *GroupMemberResource) Read(ctx context.Context, req resource.ReadRequest
 		return
 	}
 
-	exists, err := groupMemberExists(ctx, r.client, orgName, groupName, username)
-	if err != nil {
-		if isGroupMemberNotFound(err) {
+	if err := readGroupMember(ctx, r.client, orgName, groupName, username); err != nil {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
 		resp.Diagnostics.AddError("Failed To Read Group Member", err.Error())
-		return
-	}
-	if !exists {
-		resp.State.RemoveResource(ctx)
 		return
 	}
 
@@ -212,33 +207,10 @@ func (r *GroupMemberResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 
-	rsp, err := r.client.DeleteOrganizationsOrgSlugGroupsGroupNameMembersUsernameWithResponse(ctx, orgName, groupName, username)
-	if err != nil {
+	rsp, err := r.client.DeleteOrganizationsOrgSlugGroupsGroupNameMembersUsername(ctx, orgName, groupName, username)
+	subject := fmt.Sprintf("group member %q in group %q in organization %q", username, groupName, orgName)
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK); err != nil {
 		resp.Diagnostics.AddError("Failed To Remove Group Member", err.Error())
-		return
-	}
-
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Remove Group Member", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200 response when removing member %q from group %q in organization %q, got %s.", username, groupName, orgName, rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -255,62 +227,49 @@ func (r *GroupMemberResource) ImportState(ctx context.Context, req resource.Impo
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("username"), username)...)
 }
 
-type groupMemberNotFoundError struct {
-	orgName   string
-	groupName string
-	username  string
-}
-
-func (e *groupMemberNotFoundError) Error() string {
-	return fmt.Sprintf("group member %q in group %q/%q not found", e.username, e.orgName, e.groupName)
-}
-
-func isGroupMemberNotFound(err error) bool {
-	_, ok := err.(*groupMemberNotFoundError)
-	return ok
-}
-
-func groupMemberExists(ctx context.Context, client *sdk.ClientWithResponses, orgName, groupName, username string) (bool, error) {
-	// The pinned SDK models the default response and does not expose include.
+func readGroupMember(ctx context.Context, client *sdk.ClientWithResponses, orgName, groupName, username string) error {
+	subject := fmt.Sprintf("group member %q in group %q in organization %q", username, groupName, orgName)
+	// The pinned SDK does not expose the include parameter.
 	rsp, err := client.GetOrganizationsOrgSlugGroupsGroupNameMembers(ctx, orgName, groupName, func(_ context.Context, req *http.Request) error {
 		query := req.URL.Query()
 		query.Set("include", "users")
 		req.URL.RawQuery = query.Encode()
 		return nil
 	})
+	body, err := readAPIResponse(rsp, err, subject, http.StatusOK)
 	if err != nil {
-		return false, err
-	}
-	defer rsp.Body.Close()
-
-	if rsp.StatusCode == http.StatusNotFound {
-		return false, &groupMemberNotFoundError{orgName: orgName, groupName: groupName, username: username}
-	}
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("expected 200 response when listing members for group %q in organization %q, got %s", groupName, orgName, rsp.Status)
+		return err
 	}
 
-	var members struct {
-		Data []struct {
-			UserID   string `json:"user_id"`
+	var result struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return fmt.Errorf("%s (HTTP %d): could not decode response: %s", subject, rsp.StatusCode, redactAPIResponse(rsp, err.Error()))
+	}
+	unsupported := func() error {
+		return fmt.Errorf("%s (HTTP %d): server does not support include=users. A newer Nomatron server is needed", subject, rsp.StatusCode)
+	}
+	if result.Data == nil {
+		return unsupported()
+	}
+
+	found := false
+	for _, raw := range result.Data {
+		var member struct {
 			Username string `json:"username"`
-		} `json:"data"`
-	}
-	body, err := io.ReadAll(rsp.Body)
-	if err != nil {
-		return false, err
-	}
-	if err := json.Unmarshal(body, &members); err != nil {
-		return false, fmt.Errorf("expected group member objects from include=users (verify server support): %w", err)
-	}
-
-	for _, member := range members.Data {
+		}
+		if err := json.Unmarshal(raw, &member); err != nil || strings.TrimSpace(member.Username) == "" {
+			return unsupported()
+		}
 		if member.Username == username {
-			return true, nil
+			found = true
 		}
 	}
-
-	return false, &groupMemberNotFoundError{orgName: orgName, groupName: groupName, username: username}
+	if !found {
+		return fmt.Errorf("%s (HTTP %d): username not found in the member list", subject, rsp.StatusCode)
+	}
+	return nil
 }
 
 func buildGroupMemberID(orgName, groupName, username string) string {

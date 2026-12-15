@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -175,18 +174,6 @@ func TestStateFromGroup_PreservesOptionalFieldsWhenMissing(t *testing.T) {
 	}
 	if state.OwnerUsername.ValueString() != "jdoe" {
 		t.Fatalf("unexpected owner_username: %q", state.OwnerUsername.ValueString())
-	}
-}
-
-func TestGroupNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &groupNotFoundError{orgName: "platform", name: "admins"}
-	if !isGroupNotFound(err) {
-		t.Fatal("expected groupNotFoundError to be recognized")
-	}
-	if isGroupNotFound(errors.New("other")) {
-		t.Fatal("expected non-group error to be ignored")
 	}
 }
 

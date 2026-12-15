@@ -179,6 +179,8 @@ terraform import nomatron_variable.example job/platform/payments/web/aaaaaaaa-aa
 
 ## Notes and Limitations
 
+- Refresh removes resources deleted outside Terraform when the Nomatron API confirms deletion with HTTP 404.
+- The group member resource and data source require a Nomatron server that supports `include=users` when listing group members.
 - `nomatron_role_assignment` currently has create/delete support, but the API/SDK does not yet expose a full read/list role-assignment endpoint. The resource can still be managed, but drift detection is limited and there is not currently a matching data source.
 - Terraform actions are imperative operations. They can emit progress and diagnostics, but they do not return structured outputs into configuration the way resources or data sources do.
 - Sensitive Terraform attributes marked write-only are not stored in Terraform plan or state, but they require a Terraform version that supports write-only resource attributes.

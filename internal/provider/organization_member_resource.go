@@ -170,7 +170,7 @@ func (r *OrganizationMemberResource) Read(ctx context.Context, req resource.Read
 
 	member, err := readOrganizationMember(ctx, r.client, orgName, username)
 	if err != nil {
-		if isOrganizationMemberNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -211,33 +211,10 @@ func (r *OrganizationMemberResource) Delete(ctx context.Context, req resource.De
 		return
 	}
 
-	rsp, err := r.client.RemoveOrganizationMemberWithResponse(ctx, orgName, username)
-	if err != nil {
+	rsp, err := r.client.RemoveOrganizationMember(ctx, orgName, username)
+	subject := fmt.Sprintf("member %q in organization %q", username, orgName)
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK); err != nil {
 		resp.Diagnostics.AddError("Failed To Remove Organization Member", err.Error())
-		return
-	}
-
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Remove Organization Member", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200 response when removing member %q from organization %q, got %s.", username, orgName, rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -253,38 +230,18 @@ func (r *OrganizationMemberResource) ImportState(ctx context.Context, req resour
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("username"), username)...)
 }
 
-type organizationMemberNotFoundError struct {
-	orgName  string
-	username string
-}
-
-func (e *organizationMemberNotFoundError) Error() string {
-	return fmt.Sprintf("organization member %q in %q not found", e.username, e.orgName)
-}
-
-func isOrganizationMemberNotFound(err error) bool {
-	_, ok := err.(*organizationMemberNotFoundError)
-	return ok
-}
-
 func readOrganizationMember(ctx context.Context, client *sdk.ClientWithResponses, orgName, username string) (sdk.OrganizationMember, error) {
-	rsp, err := client.ListOrganizationMembersWithResponse(ctx, orgName, nil)
+	rsp, err := client.ListOrganizationMembers(ctx, orgName, nil)
+	subject := fmt.Sprintf("member %q in organization %q", username, orgName)
+	members, err := readAPIData[sdk.OrganizationMembersList](rsp, err, subject)
 	if err != nil {
 		return sdk.OrganizationMember{}, err
 	}
 
-	if rsp.JSON404 != nil {
-		return sdk.OrganizationMember{}, &organizationMemberNotFoundError{orgName: orgName, username: username}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.OrganizationMember{}, fmt.Errorf("expected 200 response when listing members for organization %q, got %s", orgName, rsp.Status())
-	}
-
-	member, err := findOrganizationMemberByUsername(rsp.JSON200.Data.Items, username)
+	member, err := findOrganizationMemberByUsername(members.Items, username)
 	if err != nil {
-		return sdk.OrganizationMember{}, &organizationMemberNotFoundError{orgName: orgName, username: username}
+		return sdk.OrganizationMember{}, fmt.Errorf("%s (HTTP %d): username not found in the member list", subject, rsp.StatusCode)
 	}
-
 	return member, nil
 }
 

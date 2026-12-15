@@ -72,10 +72,6 @@ type approvalPolicyApproversDTO struct {
 	Groups []string `json:"groups"`
 }
 
-type approvalPolicyAPIResponse struct {
-	Data approvalPolicyDTO `json:"data"`
-}
-
 func (r *JobApprovalPolicyResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_approval_policy"
 }
@@ -187,7 +183,7 @@ func (r *JobApprovalPolicyResource) Read(ctx context.Context, req resource.ReadR
 
 	policy, err := readApprovalPolicy(ctx, r.client, state.OrgName.ValueString(), state.AppSlug.ValueString())
 	if err != nil {
-		if isApprovalPolicyNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -270,7 +266,7 @@ func (r *JobApprovalPolicyResource) Delete(ctx context.Context, req resource.Del
 	}
 
 	if _, err := upsertApprovalPolicy(ctx, r.client, state.OrgName.ValueString(), state.AppSlug.ValueString(), body); err != nil {
-		if isApprovalPolicyNotFound(err) {
+		if isAPINotFound(err) {
 			return
 		}
 		resp.Diagnostics.AddError("Failed To Clear Approval Policy", err.Error())
@@ -289,20 +285,6 @@ func (r *JobApprovalPolicyResource) ImportState(ctx context.Context, req resourc
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("app_slug"), appSlug)...)
 }
 
-type approvalPolicyNotFoundError struct {
-	orgName string
-	appSlug string
-}
-
-func (e *approvalPolicyNotFoundError) Error() string {
-	return fmt.Sprintf("approval policy for app %q in org %q not found", e.appSlug, e.orgName)
-}
-
-func isApprovalPolicyNotFound(err error) bool {
-	_, ok := err.(*approvalPolicyNotFoundError)
-	return ok
-}
-
 func parseApprovalPolicyImportID(raw string) (orgName, appSlug string, err error) {
 	parts := strings.Split(raw, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -312,31 +294,8 @@ func parseApprovalPolicyImportID(raw string) (orgName, appSlug string, err error
 }
 
 func readApprovalPolicy(ctx context.Context, client *sdk.ClientWithResponses, orgName, appSlug string) (approvalPolicyDTO, error) {
-	rsp, err := client.GetApprovalPolicyWithResponse(ctx, orgName, appSlug)
-	if err != nil {
-		return approvalPolicyDTO{}, err
-	}
-	if rsp.JSON404 != nil {
-		return approvalPolicyDTO{}, &approvalPolicyNotFoundError{orgName: orgName, appSlug: appSlug}
-	}
-	if rsp.JSON401 != nil {
-		return approvalPolicyDTO{}, fmt.Errorf("unauthorized reading approval policy: %s", formatAPIError(rsp.JSON401))
-	}
-	if rsp.JSON403 != nil {
-		return approvalPolicyDTO{}, fmt.Errorf("forbidden reading approval policy: %s", formatAPIError(rsp.JSON403))
-	}
-	if rsp.JSON500 != nil {
-		return approvalPolicyDTO{}, fmt.Errorf("failed to read approval policy: %s", formatAPIError(rsp.JSON500))
-	}
-	if rsp.JSON200 == nil {
-		return approvalPolicyDTO{}, fmt.Errorf("expected 200 response when reading approval policy for app %q in org %q, got %s", appSlug, orgName, rsp.Status())
-	}
-
-	policy, err := parseApprovalPolicyResponse(rsp.Body)
-	if err != nil {
-		return approvalPolicyDTO{}, err
-	}
-	return policy, nil
+	rsp, err := client.GetApprovalPolicy(ctx, orgName, appSlug)
+	return readAPIData[approvalPolicyDTO](rsp, err, fmt.Sprintf("approval policy for app %q in organization %q", appSlug, orgName))
 }
 
 func upsertApprovalPolicy(ctx context.Context, client *sdk.ClientWithResponses, orgName, appSlug string, body approvalPolicyDTO) (approvalPolicyDTO, error) {
@@ -344,42 +303,8 @@ func upsertApprovalPolicy(ctx context.Context, client *sdk.ClientWithResponses, 
 	if err != nil {
 		return approvalPolicyDTO{}, err
 	}
-	rsp, err := client.UpsertApprovalPolicyWithBodyWithResponse(ctx, orgName, appSlug, "application/json", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return approvalPolicyDTO{}, err
-	}
-	if rsp.JSON404 != nil {
-		return approvalPolicyDTO{}, &approvalPolicyNotFoundError{orgName: orgName, appSlug: appSlug}
-	}
-	if rsp.JSON400 != nil {
-		return approvalPolicyDTO{}, fmt.Errorf("failed to upsert approval policy: %s", formatAPIError(rsp.JSON400))
-	}
-	if rsp.JSON401 != nil {
-		return approvalPolicyDTO{}, fmt.Errorf("unauthorized upserting approval policy: %s", formatAPIError(rsp.JSON401))
-	}
-	if rsp.JSON403 != nil {
-		return approvalPolicyDTO{}, fmt.Errorf("forbidden upserting approval policy: %s", formatAPIError(rsp.JSON403))
-	}
-	if rsp.JSON500 != nil {
-		return approvalPolicyDTO{}, fmt.Errorf("failed to upsert approval policy: %s", formatAPIError(rsp.JSON500))
-	}
-	if rsp.JSON200 == nil {
-		return approvalPolicyDTO{}, fmt.Errorf("expected 200 response when upserting approval policy for app %q in org %q, got %s", appSlug, orgName, rsp.Status())
-	}
-
-	policy, err := parseApprovalPolicyResponse(rsp.Body)
-	if err != nil {
-		return approvalPolicyDTO{}, err
-	}
-	return policy, nil
-}
-
-func parseApprovalPolicyResponse(body []byte) (approvalPolicyDTO, error) {
-	var response approvalPolicyAPIResponse
-	if err := json.Unmarshal(body, &response); err != nil {
-		return approvalPolicyDTO{}, err
-	}
-	return response.Data, nil
+	rsp, err := client.UpsertApprovalPolicyWithBody(ctx, orgName, appSlug, "application/json", bytes.NewReader(bodyBytes))
+	return readAPIData[approvalPolicyDTO](rsp, err, fmt.Sprintf("approval policy for app %q in organization %q", appSlug, orgName))
 }
 
 func buildUpsertApprovalPolicyBody(ctx context.Context, client *sdk.ClientWithResponses, plan JobApprovalPolicyResourceModel) (approvalPolicyDTO, map[string]string, diag.Diagnostics) {
@@ -541,18 +466,14 @@ func approvalPolicyEnvironmentNameMaps(ctx context.Context, client *sdk.ClientWi
 	namesByID := map[string]string{}
 	idsByName := map[string]string{}
 
-	rsp, err := client.ListEnvironmentsWithResponse(ctx, plan.OrgName.ValueString(), plan.AppSlug.ValueString())
+	rsp, err := client.ListEnvironments(ctx, plan.OrgName.ValueString(), plan.AppSlug.ValueString())
+	subject := fmt.Sprintf("environments for app %q in organization %q", plan.AppSlug.ValueString(), plan.OrgName.ValueString())
+	environments, err := readAPIData[sdk.EnvironmentList](rsp, err, subject)
 	if err != nil {
 		return nil, nil, err
 	}
-	if rsp.JSON404 != nil {
-		return nil, nil, fmt.Errorf("app %q in org %q not found", plan.AppSlug.ValueString(), plan.OrgName.ValueString())
-	}
-	if rsp.JSON200 == nil {
-		return nil, nil, fmt.Errorf("expected 200 response when listing environments for approval policy, got %s", rsp.Status())
-	}
 
-	for _, env := range rsp.JSON200.Data.Items {
+	for _, env := range environments.Items {
 		namesByID[env.Id.String()] = env.Name
 		idsByName[strings.ToLower(strings.TrimSpace(env.Name))] = env.Id.String()
 	}

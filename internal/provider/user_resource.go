@@ -228,26 +228,18 @@ func (r *UserResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 
-	rsp, err := r.client.GetUserWithResponse(ctx, state.Username.ValueString())
+	rsp, err := r.client.GetUser(ctx, state.Username.ValueString())
+	remote, err := readAPIData[sdk.User](rsp, err, fmt.Sprintf("user %q", state.Username.ValueString()))
+	if isAPINotFound(err) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Failed To Read User", err.Error())
 		return
 	}
 
-	if rsp.JSON404 != nil {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-
-	if rsp.JSON200 == nil {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200 response when reading user %q, got %s.", state.Username.ValueString(), rsp.Status()),
-		)
-		return
-	}
-
-	newState, diags := stateFromUser(state, rsp.JSON200.Data)
+	newState, diags := stateFromUser(state, remote)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -340,22 +332,10 @@ func (r *UserResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 		return
 	}
 
-	rsp, err := r.client.DeleteUserWithResponse(ctx, state.Username.ValueString(), nil)
-	if err != nil {
+	rsp, err := r.client.DeleteUser(ctx, state.Username.ValueString(), nil)
+	subject := fmt.Sprintf("user %q", state.Username.ValueString())
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete User", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting user %q, got %s.", state.Username.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 

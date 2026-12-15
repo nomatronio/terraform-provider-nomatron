@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -151,17 +150,5 @@ func TestStateFromOrganizationMember(t *testing.T) {
 	}
 	if state.JoinedAt.ValueString() != joinedAt.Format(time.RFC3339) {
 		t.Fatalf("unexpected joined_at: %q", state.JoinedAt.ValueString())
-	}
-}
-
-func TestOrganizationMemberNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &organizationMemberNotFoundError{orgName: "platform", username: "jdoe"}
-	if !isOrganizationMemberNotFound(err) {
-		t.Fatal("expected organizationMemberNotFoundError to be recognized")
-	}
-	if isOrganizationMemberNotFound(errors.New("other")) {
-		t.Fatal("expected non-organization-member error to be ignored")
 	}
 }

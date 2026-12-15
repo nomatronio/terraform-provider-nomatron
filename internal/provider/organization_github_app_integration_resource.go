@@ -252,7 +252,7 @@ func (r *OrganizationGitHubAppIntegrationResource) Read(ctx context.Context, req
 
 	connection, err := readOrganizationGitHubIntegration(ctx, r.client, state.OrgName.ValueString(), state.Name.ValueString())
 	if err != nil {
-		if isOrganizationGitHubIntegrationNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -375,33 +375,10 @@ func (r *OrganizationGitHubAppIntegrationResource) Delete(ctx context.Context, r
 		return
 	}
 
-	rsp, err := r.client.DeleteOrganizationGitHubIntegrationWithResponse(ctx, state.OrgName.ValueString(), state.Name.ValueString())
-	if err != nil {
+	rsp, err := r.client.DeleteOrganizationGitHubIntegration(ctx, state.OrgName.ValueString(), state.Name.ValueString())
+	subject := fmt.Sprintf("GitHub App integration %q in organization %q", state.Name.ValueString(), state.OrgName.ValueString())
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Organization GitHub App Integration", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Organization GitHub App Integration", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting organization github app integration %q in org %q, got %s.", state.Name.ValueString(), state.OrgName.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -419,34 +396,9 @@ func (r *OrganizationGitHubAppIntegrationResource) ImportState(ctx context.Conte
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), parts[1])...)
 }
 
-type organizationGitHubIntegrationNotFoundError struct {
-	orgName string
-	name    string
-}
-
-func (e *organizationGitHubIntegrationNotFoundError) Error() string {
-	return fmt.Sprintf("organization github app integration %q in org %q not found", e.name, e.orgName)
-}
-
-func isOrganizationGitHubIntegrationNotFound(err error) bool {
-	_, ok := err.(*organizationGitHubIntegrationNotFoundError)
-	return ok
-}
-
 func readOrganizationGitHubIntegration(ctx context.Context, client *sdk.ClientWithResponses, orgName, name string) (sdk.GitHubConnection, error) {
-	rsp, err := client.GetOrganizationGitHubIntegrationWithResponse(ctx, orgName, name, nil)
-	if err != nil {
-		return sdk.GitHubConnection{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.GitHubConnection{}, &organizationGitHubIntegrationNotFoundError{orgName: orgName, name: name}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.GitHubConnection{}, fmt.Errorf("expected 200 response when reading organization github app integration %q in org %q, got %s", name, orgName, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetOrganizationGitHubIntegration(ctx, orgName, name, nil)
+	return readAPIData[sdk.GitHubConnection](rsp, err, fmt.Sprintf("GitHub App integration %q in organization %q", name, orgName))
 }
 
 func stateFromOrganizationGitHubConnection(base OrganizationGitHubAppIntegrationResourceModel, connection sdk.GitHubConnection) OrganizationGitHubAppIntegrationResourceModel {

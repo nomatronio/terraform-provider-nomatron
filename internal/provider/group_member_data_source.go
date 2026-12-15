@@ -66,16 +66,8 @@ func (d *GroupMemberDataSource) Read(ctx context.Context, req datasource.ReadReq
 		return
 	}
 
-	exists, err := groupMemberExists(ctx, d.client, data.OrgName.ValueString(), data.GroupName.ValueString(), data.Username.ValueString())
-	if err != nil {
+	if err := readGroupMember(ctx, d.client, data.OrgName.ValueString(), data.GroupName.ValueString(), data.Username.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Failed To Read Group Member", err.Error())
-		return
-	}
-	if !exists {
-		resp.Diagnostics.AddError(
-			"Group Member Not Found",
-			fmt.Sprintf("No group member %q was found in group %q for organization %q.", data.Username.ValueString(), data.GroupName.ValueString(), data.OrgName.ValueString()),
-		)
 		return
 	}
 

@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -119,19 +118,7 @@ func TestParseGroupMemberID_Invalid(t *testing.T) {
 	}
 }
 
-func TestGroupMemberNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &groupMemberNotFoundError{orgName: "platform", groupName: "admins", username: "jdoe"}
-	if !isGroupMemberNotFound(err) {
-		t.Fatal("expected groupMemberNotFoundError to be recognized")
-	}
-	if isGroupMemberNotFound(errors.New("other")) {
-		t.Fatal("expected non-group-member error to be ignored")
-	}
-}
-
-func TestGroupMemberExists(t *testing.T) {
+func TestReadGroupMember(t *testing.T) {
 	t.Parallel()
 
 	const members = `{"data":[{"user_id":"00000000-0000-4000-8000-000000000001","username":"alice"}]}`
@@ -142,21 +129,20 @@ func TestGroupMemberExists(t *testing.T) {
 		username     string
 		status       int
 		body         string
-		wantExists   bool
 		wantNotFound bool
 		wantError    string
 	}{
-		{name: "present", username: "alice", status: http.StatusOK, body: members, wantExists: true},
-		{name: "absent", username: "bob", status: http.StatusOK, body: members, wantNotFound: true},
-		{name: "case sensitivity", username: "Alice", status: http.StatusOK, body: members, wantNotFound: true},
+		{name: "present", username: "alice", status: http.StatusOK, body: members},
+		{name: "absent", username: "bob", status: http.StatusOK, body: members, wantError: "username not found"},
+		{name: "case sensitivity", username: "Alice", status: http.StatusOK, body: members, wantError: "username not found"},
 		{name: "unknown group", username: "alice", status: http.StatusNotFound, body: `{"error":"group not found"}`, wantNotFound: true},
-		{name: "empty list", username: "alice", status: http.StatusOK, body: `{"data":[]}`, wantNotFound: true},
+		{name: "empty list", username: "alice", status: http.StatusOK, body: `{"data":[]}`, wantError: "username not found"},
 		{
 			name:      "unexpected status",
 			username:  "alice",
 			status:    http.StatusInternalServerError,
 			body:      `{"error":"internal server error"}`,
-			wantError: `expected 200 response when listing members for group "platform" in organization "example", got 500 Internal Server Error`,
+			wantError: `group member "alice" in group "platform" in organization "example" (HTTP 500 Internal Server Error): internal server error`,
 		},
 		{
 			name:      "unsupported include option",
@@ -193,11 +179,8 @@ func TestGroupMemberExists(t *testing.T) {
 				t.Fatalf("failed to create client: %v", err)
 			}
 
-			exists, err := groupMemberExists(t.Context(), client, "example", "platform", tt.username)
-			if exists != tt.wantExists {
-				t.Errorf("expected exists=%t, got %t (error: %v)", tt.wantExists, exists, err)
-			}
-			if isGroupMemberNotFound(err) != tt.wantNotFound {
+			err = readGroupMember(t.Context(), client, "example", "platform", tt.username)
+			if isAPINotFound(err) != tt.wantNotFound {
 				t.Errorf("expected not-found error=%t, got %v", tt.wantNotFound, err)
 			}
 			switch {

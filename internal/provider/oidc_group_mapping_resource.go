@@ -191,11 +191,11 @@ func (r *OIDCGroupMappingResource) Read(ctx context.Context, req resource.ReadRe
 
 	mapping, err := readOIDCGroupMapping(ctx, r.client, state.ProviderSlug.ValueString(), mappingID)
 	if err != nil {
-		if isOIDCGroupMappingNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
-		resp.Diagnostics.AddError("Failed To Read OIDC Group Mapping", err.Error())
+		resp.Diagnostics.AddError("Failed To Read OIDC Group Mapping", fmt.Sprintf("Mapping %q: %s", mappingID, err))
 		return
 	}
 
@@ -229,17 +229,10 @@ func (r *OIDCGroupMappingResource) Delete(ctx context.Context, req resource.Dele
 		return
 	}
 
-	rsp, err := r.client.DeleteOIDCGroupMappingWithResponse(ctx, mappingID)
-	if err != nil {
+	rsp, err := r.client.DeleteOIDCGroupMapping(ctx, mappingID)
+	subject := fmt.Sprintf("OIDC group mapping %q for provider %q", mappingID, state.ProviderSlug.ValueString())
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete OIDC Group Mapping", err.Error())
-		return
-	}
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK && rsp.StatusCode() != http.StatusNoContent {
-		resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("Expected 200/204 response when deleting OIDC group mapping %q, got %s.", state.ID.ValueString(), rsp.Status()))
-		return
 	}
 }
 
@@ -254,19 +247,6 @@ func (r *OIDCGroupMappingResource) ImportState(ctx context.Context, req resource
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), mappingID)...)
 }
 
-type oidcGroupMappingNotFoundError struct {
-	id string
-}
-
-func (e *oidcGroupMappingNotFoundError) Error() string {
-	return fmt.Sprintf("OIDC group mapping %q not found", e.id)
-}
-
-func isOIDCGroupMappingNotFound(err error) bool {
-	_, ok := err.(*oidcGroupMappingNotFoundError)
-	return ok
-}
-
 func readOIDCGroupMapping(ctx context.Context, client *sdk.ClientWithResponses, provider string, mappingID openapi_types.UUID) (sdk.OIDCGroupRoleMapping, error) {
 	mappings, err := listOIDCGroupMappings(ctx, client, provider)
 	if err != nil {
@@ -279,21 +259,12 @@ func readOIDCGroupMapping(ctx context.Context, client *sdk.ClientWithResponses, 
 		}
 	}
 
-	return sdk.OIDCGroupRoleMapping{}, &oidcGroupMappingNotFoundError{id: mappingID.String()}
+	return sdk.OIDCGroupRoleMapping{}, fmt.Errorf("OIDC group mapping %q for provider %q (HTTP 200): mapping not found in the list", mappingID, provider)
 }
 
 func listOIDCGroupMappings(ctx context.Context, client *sdk.ClientWithResponses, provider string) ([]sdk.OIDCGroupRoleMapping, error) {
-	rsp, err := client.ListOIDCGroupMappingsWithResponse(ctx, provider)
-	if err != nil {
-		return nil, err
-	}
-	if rsp.StatusCode() == http.StatusNotFound {
-		return nil, &oidcProviderNotFoundError{slug: provider}
-	}
-	if rsp.JSON200 == nil {
-		return nil, fmt.Errorf("expected 200 response when listing OIDC group mappings for provider %q, got %s", provider, rsp.Status())
-	}
-	return rsp.JSON200.Data, nil
+	rsp, err := client.ListOIDCGroupMappings(ctx, provider)
+	return readAPIData[[]sdk.OIDCGroupRoleMapping](rsp, err, fmt.Sprintf("OIDC group mappings for provider %q", provider))
 }
 
 func stateFromOIDCGroupMapping(provider string, mapping sdk.OIDCGroupRoleMapping) OIDCGroupMappingResourceModel {

@@ -317,7 +317,7 @@ func (r *ApplicationResource) Read(ctx context.Context, req resource.ReadRequest
 
 	app, err := readApplication(ctx, r.client, state.OrgName.ValueString(), state.Slug.ValueString())
 	if err != nil {
-		if isApplicationNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -428,33 +428,10 @@ func (r *ApplicationResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 
-	rsp, err := r.client.DeleteAppWithResponse(ctx, state.OrgName.ValueString(), state.Slug.ValueString(), nil)
-	if err != nil {
+	rsp, err := r.client.DeleteApp(ctx, state.OrgName.ValueString(), state.Slug.ValueString(), nil)
+	subject := fmt.Sprintf("application %q in organization %q", state.Slug.ValueString(), state.OrgName.ValueString())
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Application", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Application", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting application %q in org %q, got %s.", state.Slug.ValueString(), state.OrgName.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -469,20 +446,6 @@ func (r *ApplicationResource) ImportState(ctx context.Context, req resource.Impo
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("slug"), slug)...)
 }
 
-type applicationNotFoundError struct {
-	orgName string
-	slug    string
-}
-
-func (e *applicationNotFoundError) Error() string {
-	return fmt.Sprintf("application %q in org %q not found", e.slug, e.orgName)
-}
-
-func isApplicationNotFound(err error) bool {
-	_, ok := err.(*applicationNotFoundError)
-	return ok
-}
-
 func parseApplicationImportID(raw string) (orgName, slug string, err error) {
 	parts := strings.SplitN(raw, "/", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -492,19 +455,8 @@ func parseApplicationImportID(raw string) (orgName, slug string, err error) {
 }
 
 func readApplication(ctx context.Context, client *sdk.ClientWithResponses, orgName, slug string) (sdk.App, error) {
-	rsp, err := client.GetAppWithResponse(ctx, orgName, slug)
-	if err != nil {
-		return sdk.App{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.App{}, &applicationNotFoundError{orgName: orgName, slug: slug}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.App{}, fmt.Errorf("expected 200 response when reading application %q in org %q, got %s", slug, orgName, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetApp(ctx, orgName, slug)
+	return readAPIData[sdk.App](rsp, err, fmt.Sprintf("application %q in organization %q", slug, orgName))
 }
 
 func stateFromApplication(base ApplicationResourceModel, app sdk.App) ApplicationResourceModel {

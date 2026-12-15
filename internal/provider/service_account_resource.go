@@ -222,7 +222,7 @@ func (r *ServiceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 
 	account, err := r.readServiceAccount(ctx, accountID)
 	if err != nil {
-		if isServiceAccountNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -400,33 +400,10 @@ func (r *ServiceAccountResource) Delete(ctx context.Context, req resource.Delete
 		return
 	}
 
-	rsp, err := r.client.DeleteServiceAccountWithResponse(ctx, accountID)
-	if err != nil {
+	rsp, err := r.client.DeleteServiceAccount(ctx, accountID)
+	subject := fmt.Sprintf("service account %q", accountID)
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Service Account", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON400 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Service Account", formatAPIError(rsp.JSON400))
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK && rsp.StatusCode() != http.StatusNoContent {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting service account %q, got %s.", state.ID.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -434,43 +411,13 @@ func (r *ServiceAccountResource) ImportState(ctx context.Context, req resource.I
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-type serviceAccountNotFoundError struct {
-	id string
-}
-
-func (e *serviceAccountNotFoundError) Error() string {
-	return fmt.Sprintf("service account %q not found", e.id)
-}
-
-func isServiceAccountNotFound(err error) bool {
-	_, ok := err.(*serviceAccountNotFoundError)
-	return ok
-}
-
 func parseServiceAccountID(raw string) (openapi_types.UUID, error) {
 	return parseAgentID(raw)
 }
 
 func (r *ServiceAccountResource) readServiceAccount(ctx context.Context, accountID openapi_types.UUID) (sdk.ServiceAccount, error) {
-	rsp, err := r.client.ReadServiceAccountWithResponse(ctx, accountID)
-	if err != nil {
-		return sdk.ServiceAccount{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.ServiceAccount{}, &serviceAccountNotFoundError{id: accountID.String()}
-	}
-	if rsp.JSON401 != nil {
-		return sdk.ServiceAccount{}, fmt.Errorf("unauthorized: %s", formatAPIError(rsp.JSON401))
-	}
-	if rsp.JSON403 != nil {
-		return sdk.ServiceAccount{}, fmt.Errorf("forbidden: %s", formatAPIError(rsp.JSON403))
-	}
-	if rsp.JSON200 == nil {
-		return sdk.ServiceAccount{}, fmt.Errorf("expected 200 response when reading service account %q, got %s", accountID.String(), rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := r.client.ReadServiceAccount(ctx, accountID)
+	return readAPIData[sdk.ServiceAccount](rsp, err, fmt.Sprintf("service account %q", accountID))
 }
 
 func stateFromServiceAccount(base ServiceAccountResourceModel, account sdk.ServiceAccount) ServiceAccountResourceModel {

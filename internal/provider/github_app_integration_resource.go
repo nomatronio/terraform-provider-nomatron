@@ -239,7 +239,7 @@ func (r *GitHubAppIntegrationResource) Read(ctx context.Context, req resource.Re
 
 	connection, err := readGlobalGitHubIntegration(ctx, r.client, state.Name.ValueString())
 	if err != nil {
-		if isGitHubIntegrationNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -362,33 +362,10 @@ func (r *GitHubAppIntegrationResource) Delete(ctx context.Context, req resource.
 		return
 	}
 
-	rsp, err := r.client.DeleteGlobalGitHubIntegrationWithResponse(ctx, state.Name.ValueString())
-	if err != nil {
+	rsp, err := r.client.DeleteGlobalGitHubIntegration(ctx, state.Name.ValueString())
+	subject := fmt.Sprintf("GitHub App integration %q", state.Name.ValueString())
+	if err := deleteAPIResource(rsp, err, subject, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete GitHub App Integration", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete GitHub App Integration", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting github app integration %q, got %s.", state.Name.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -396,33 +373,9 @@ func (r *GitHubAppIntegrationResource) ImportState(ctx context.Context, req reso
 	resource.ImportStatePassthroughID(ctx, path.Root("name"), req, resp)
 }
 
-type gitHubIntegrationNotFoundError struct {
-	name string
-}
-
-func (e *gitHubIntegrationNotFoundError) Error() string {
-	return fmt.Sprintf("github app integration %q not found", e.name)
-}
-
-func isGitHubIntegrationNotFound(err error) bool {
-	_, ok := err.(*gitHubIntegrationNotFoundError)
-	return ok
-}
-
 func readGlobalGitHubIntegration(ctx context.Context, client *sdk.ClientWithResponses, name string) (sdk.GitHubConnection, error) {
-	rsp, err := client.GetGlobalGitHubIntegrationWithResponse(ctx, name, nil)
-	if err != nil {
-		return sdk.GitHubConnection{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.GitHubConnection{}, &gitHubIntegrationNotFoundError{name: name}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.GitHubConnection{}, fmt.Errorf("expected 200 response when reading github app integration %q, got %s", name, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetGlobalGitHubIntegration(ctx, name, nil)
+	return readAPIData[sdk.GitHubConnection](rsp, err, fmt.Sprintf("GitHub App integration %q", name))
 }
 
 func stateFromGitHubConnection(base GitHubAppIntegrationResourceModel, connection sdk.GitHubConnection) GitHubAppIntegrationResourceModel {

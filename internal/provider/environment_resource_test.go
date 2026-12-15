@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -166,18 +165,6 @@ func TestParseEnvironmentImportID_Invalid(t *testing.T) {
 
 	if _, _, _, err := parseEnvironmentImportID("platform/payments/web/prod"); err == nil {
 		t.Fatal("expected invalid import id to fail")
-	}
-}
-
-func TestEnvironmentNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &environmentNotFoundError{orgName: "platform", appSlug: "payments", environmentSlug: "prod"}
-	if !isEnvironmentNotFound(err) {
-		t.Fatal("expected environmentNotFoundError to be recognized")
-	}
-	if isEnvironmentNotFound(errors.New("other")) {
-		t.Fatal("expected non-environment error to be ignored")
 	}
 }
 
