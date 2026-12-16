@@ -2,13 +2,16 @@ package provider
 
 import (
 	"context"
-	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/nomatronio/nomatron/pkg/api/sdk"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -178,18 +181,6 @@ func TestStateFromGroup_PreservesOptionalFieldsWhenMissing(t *testing.T) {
 	}
 }
 
-func TestGroupNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &groupNotFoundError{orgName: "platform", name: "admins"}
-	if !isGroupNotFound(err) {
-		t.Fatal("expected groupNotFoundError to be recognized")
-	}
-	if isGroupNotFound(errors.New("other")) {
-		t.Fatal("expected non-group error to be ignored")
-	}
-}
-
 func TestParseGroupImportID(t *testing.T) {
 	t.Parallel()
 
@@ -199,5 +190,57 @@ func TestParseGroupImportID(t *testing.T) {
 	}
 	if orgName != "platform" || groupName != "admins" {
 		t.Fatalf("unexpected parsed values: %q %q", orgName, groupName)
+	}
+}
+
+func TestGroupUpdateRequiresConfirmedAPINotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		gone       bool
+	}{
+		{name: "unconfirmed", body: `{"errors":[{"message":"missing route"}]}`},
+		{name: "confirmed", body: apiNotFoundBody, gone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := sdk.NewClientWithResponses("https://example.com", sdk.WithHTTPClient(groupMemberTestHTTPClient{
+				handler: func(w http.ResponseWriter, req *http.Request) {
+					if req.Method != http.MethodPatch || req.URL.Path != "/organizations/example/groups/platform" {
+						t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, tc.body)
+				},
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			r := &GroupResource{client: client}
+			var schema resource.SchemaResponse
+			r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
+			model := GroupResourceModel{
+				OrgName: types.StringValue("example"), Name: types.StringValue("platform"), Metadata: types.MapNull(types.StringType),
+			}
+			state := tfsdk.State{Schema: schema.Schema}
+			if diags := state.Set(t.Context(), model); diags.HasError() {
+				t.Fatal(diags)
+			}
+			req := resource.UpdateRequest{State: state, Plan: tfsdk.Plan{Schema: schema.Schema, Raw: state.Raw}}
+			resp := resource.UpdateResponse{State: state}
+			r.Update(t.Context(), req, &resp)
+			if tc.gone {
+				if resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
+					t.Fatalf("expected confirmed API 404 to remove state, got %v", resp.Diagnostics)
+				}
+				return
+			}
+			if !resp.State.Raw.Equal(state.Raw) || !resp.Diagnostics.HasError() {
+				t.Fatalf("expected an error with unchanged state, got %v", resp.Diagnostics)
+			}
+			if !strings.Contains(resp.Diagnostics[0].Detail(), "missing route") {
+				t.Fatalf("expected server error detail, got %v", resp.Diagnostics)
+			}
+		})
 	}
 }

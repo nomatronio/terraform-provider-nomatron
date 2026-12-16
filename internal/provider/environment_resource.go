@@ -222,7 +222,7 @@ func (r *EnvironmentResource) Read(ctx context.Context, req resource.ReadRequest
 
 	env, err := readEnvironment(ctx, r.client, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString())
 	if err != nil {
-		if isEnvironmentNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -276,8 +276,14 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
 		return
 	}
-	if rsp.JSON404 != nil {
-		resp.State.RemoveResource(ctx)
+	if rsp.StatusCode() == http.StatusNotFound {
+		target := fmt.Sprintf("environment %q in application %q in organization %q", state.Slug.ValueString(), state.AppSlug.ValueString(), state.OrgName.ValueString())
+		err := checkAPIResponse(target, rsp.HTTPResponse, rsp.Body)
+		if isAPINotFound(err) {
+			resp.State.RemoveResource(ctx)
+		} else {
+			resp.Diagnostics.AddError("Failed To Update Environment", err.Error())
+		}
 		return
 	}
 	if rsp.JSON500 != nil {
@@ -312,33 +318,9 @@ func (r *EnvironmentResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 
-	rsp, err := r.client.DeleteEnvironmentWithResponse(ctx, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString())
-	if err != nil {
+	rsp, err := r.client.DeleteEnvironment(ctx, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString())
+	if err := deleteAPIResource(fmt.Sprintf("environment %q in application %q in organization %q", state.Slug.ValueString(), state.AppSlug.ValueString(), state.OrgName.ValueString()), rsp, err, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Environment", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Environment", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting environment %q in app %q in org %q, got %s.", state.Slug.ValueString(), state.AppSlug.ValueString(), state.OrgName.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -354,21 +336,6 @@ func (r *EnvironmentResource) ImportState(ctx context.Context, req resource.Impo
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("slug"), environmentSlug)...)
 }
 
-type environmentNotFoundError struct {
-	orgName         string
-	appSlug         string
-	environmentSlug string
-}
-
-func (e *environmentNotFoundError) Error() string {
-	return fmt.Sprintf("environment %q in app %q in org %q not found", e.environmentSlug, e.appSlug, e.orgName)
-}
-
-func isEnvironmentNotFound(err error) bool {
-	_, ok := err.(*environmentNotFoundError)
-	return ok
-}
-
 func parseEnvironmentImportID(raw string) (orgName, appSlug, environmentSlug string, err error) {
 	parts := strings.Split(raw, "/")
 	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
@@ -378,23 +345,8 @@ func parseEnvironmentImportID(raw string) (orgName, appSlug, environmentSlug str
 }
 
 func readEnvironment(ctx context.Context, client *sdk.ClientWithResponses, orgName, appSlug, environmentSlug string) (sdk.Environment, error) {
-	rsp, err := client.GetEnvironmentWithResponse(ctx, orgName, appSlug, environmentSlug)
-	if err != nil {
-		return sdk.Environment{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.Environment{}, &environmentNotFoundError{
-			orgName:         orgName,
-			appSlug:         appSlug,
-			environmentSlug: environmentSlug,
-		}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.Environment{}, fmt.Errorf("expected 200 response when reading environment %q in app %q in org %q, got %s", environmentSlug, appSlug, orgName, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetEnvironment(ctx, orgName, appSlug, environmentSlug)
+	return readAPIData[sdk.Environment](fmt.Sprintf("environment %q in application %q in organization %q", environmentSlug, appSlug, orgName), rsp, err)
 }
 
 func buildCreateEnvironmentBody(plan EnvironmentResourceModel) (sdk.CreateEnvironmentJSONRequestBody, diag.Diagnostics) {

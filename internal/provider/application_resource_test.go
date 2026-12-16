@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -314,17 +313,5 @@ func TestParseApplicationImportID_Invalid(t *testing.T) {
 
 	if _, _, err := parseApplicationImportID("platform"); err == nil {
 		t.Fatal("expected invalid import id to fail")
-	}
-}
-
-func TestApplicationNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &applicationNotFoundError{orgName: "platform", slug: "payments"}
-	if !isApplicationNotFound(err) {
-		t.Fatal("expected applicationNotFoundError to be recognized")
-	}
-	if isApplicationNotFound(errors.New("other")) {
-		t.Fatal("expected non-application error to be ignored")
 	}
 }

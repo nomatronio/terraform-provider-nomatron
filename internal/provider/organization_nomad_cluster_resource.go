@@ -255,7 +255,7 @@ func (r *OrganizationNomadClusterResource) Read(ctx context.Context, req resourc
 
 	cluster, err := readOrganizationCluster(ctx, r.client, state.OrgName.ValueString(), state.Name.ValueString())
 	if err != nil {
-		if isOrganizationNomadClusterNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -332,8 +332,14 @@ func (r *OrganizationNomadClusterResource) Update(ctx context.Context, req resou
 		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
 		return
 	}
-	if rsp.JSON404 != nil {
-		resp.State.RemoveResource(ctx)
+	if rsp.StatusCode() == http.StatusNotFound {
+		target := fmt.Sprintf("Nomad cluster %q in organization %q", state.Name.ValueString(), state.OrgName.ValueString())
+		err := checkAPIResponse(target, rsp.HTTPResponse, rsp.Body)
+		if isAPINotFound(err) {
+			resp.State.RemoveResource(ctx)
+		} else {
+			resp.Diagnostics.AddError("Failed To Update Organization Nomad Cluster", err.Error())
+		}
 		return
 	}
 	if rsp.JSON500 != nil {
@@ -368,33 +374,9 @@ func (r *OrganizationNomadClusterResource) Delete(ctx context.Context, req resou
 		return
 	}
 
-	rsp, err := r.client.DeleteOrganizationClusterWithResponse(ctx, state.OrgName.ValueString(), state.Name.ValueString(), nil)
-	if err != nil {
+	rsp, err := r.client.DeleteOrganizationCluster(ctx, state.OrgName.ValueString(), state.Name.ValueString(), nil)
+	if err := deleteAPIResource(fmt.Sprintf("Nomad cluster %q in organization %q", state.Name.ValueString(), state.OrgName.ValueString()), rsp, err, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Organization Nomad Cluster", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Organization Nomad Cluster", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting organization nomad cluster %q in org %q, got %s.", state.Name.ValueString(), state.OrgName.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -412,52 +394,21 @@ func (r *OrganizationNomadClusterResource) ImportState(ctx context.Context, req 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), parts[1])...)
 }
 
-type organizationNomadClusterNotFoundError struct {
-	orgName string
-	name    string
-}
-
-func (e *organizationNomadClusterNotFoundError) Error() string {
-	return fmt.Sprintf("organization nomad cluster %q in org %q not found", e.name, e.orgName)
-}
-
-func isOrganizationNomadClusterNotFound(err error) bool {
-	_, ok := err.(*organizationNomadClusterNotFoundError)
-	return ok
-}
-
 func readOrganizationCluster(ctx context.Context, client *sdk.ClientWithResponses, orgName, name string) (sdk.Cluster, error) {
-	rsp, err := client.ListOrganizationClustersWithResponse(ctx, orgName, nil)
+	rsp, err := client.ListOrganizationClusters(ctx, orgName, nil)
+	target := fmt.Sprintf("Nomad cluster %q in organization %q", name, orgName)
+	clusters, err := readAPIData[[]sdk.Cluster](target, rsp, err)
 	if err != nil {
 		return sdk.Cluster{}, err
 	}
 
-	if rsp.JSON400 != nil {
-		return sdk.Cluster{}, fmt.Errorf("failed to list organization nomad clusters in org %q: %s", orgName, formatAPIError(rsp.JSON400))
-	}
-	if rsp.JSON401 != nil {
-		return sdk.Cluster{}, fmt.Errorf("unauthorized reading organization nomad clusters in org %q: %s", orgName, formatAPIError(rsp.JSON401))
-	}
-	if rsp.JSON403 != nil {
-		return sdk.Cluster{}, fmt.Errorf("forbidden reading organization nomad clusters in org %q: %s", orgName, formatAPIError(rsp.JSON403))
-	}
-	if rsp.JSON404 != nil {
-		return sdk.Cluster{}, &organizationNomadClusterNotFoundError{orgName: orgName, name: name}
-	}
-	if rsp.JSON500 != nil {
-		return sdk.Cluster{}, fmt.Errorf("failed to list organization nomad clusters in org %q: %s", orgName, formatAPIError(rsp.JSON500))
-	}
-	if rsp.JSON200 == nil {
-		return sdk.Cluster{}, fmt.Errorf("expected 200 response when listing organization nomad clusters in org %q, got %s", orgName, rsp.Status())
-	}
-
-	for _, cluster := range rsp.JSON200.Data {
+	for _, cluster := range clusters {
 		if cluster.Name == name {
 			return cluster, nil
 		}
 	}
 
-	return sdk.Cluster{}, &organizationNomadClusterNotFoundError{orgName: orgName, name: name}
+	return sdk.Cluster{}, fmt.Errorf("%s: HTTP 200: cluster not found in the organization cluster list", target)
 }
 
 func stateFromOrganizationNomadCluster(base OrganizationNomadClusterResourceModel, cluster sdk.Cluster) OrganizationNomadClusterResourceModel {

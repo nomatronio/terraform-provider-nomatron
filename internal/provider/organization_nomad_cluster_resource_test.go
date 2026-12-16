@@ -3,8 +3,8 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -233,14 +233,14 @@ func TestReadOrganizationClusterUsesListEndpoint(t *testing.T) {
 	}
 }
 
-func TestReadOrganizationClusterListEndpointNotFound(t *testing.T) {
+func TestReadOrganizationClusterReportsMissingListEntry(t *testing.T) {
 	t.Parallel()
 
 	server := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet {
 			t.Fatalf("unexpected method: %s", req.Method)
 		}
-		if req.URL.Path != "/organizations/coinbase/clusters" {
+		if req.URL.Path != "/organizations/example/clusters" {
 			t.Fatalf("unexpected path: %s", req.URL.Path)
 		}
 
@@ -263,20 +263,8 @@ func TestReadOrganizationClusterListEndpointNotFound(t *testing.T) {
 		t.Fatalf("failed to create client: %v", err)
 	}
 
-	_, err = readOrganizationCluster(context.Background(), client, "coinbase", "dev")
-	if !isOrganizationNomadClusterNotFound(err) {
+	_, err = readOrganizationCluster(context.Background(), client, "example", "dev")
+	if err == nil || isAPINotFound(err) || !strings.Contains(err.Error(), "cluster not found") {
 		t.Fatalf("expected not found error, got: %v", err)
-	}
-}
-
-func TestOrganizationNomadClusterNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &organizationNomadClusterNotFoundError{orgName: "platform", name: "primary"}
-	if !isOrganizationNomadClusterNotFound(err) {
-		t.Fatal("expected organizationNomadClusterNotFoundError to be recognized")
-	}
-	if isOrganizationNomadClusterNotFound(errors.New("other")) {
-		t.Fatal("expected non-cluster error to be ignored")
 	}
 }

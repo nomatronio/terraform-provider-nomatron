@@ -228,7 +228,7 @@ func (r *NomadClusterResource) Read(ctx context.Context, req resource.ReadReques
 
 	cluster, err := readGlobalCluster(ctx, r.client, state.Name.ValueString())
 	if err != nil {
-		if isNomadClusterNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -284,8 +284,14 @@ func (r *NomadClusterResource) Update(ctx context.Context, req resource.UpdateRe
 		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
 		return
 	}
-	if rsp.JSON404 != nil {
-		resp.State.RemoveResource(ctx)
+	if rsp.StatusCode() == http.StatusNotFound {
+		target := fmt.Sprintf("Nomad cluster %q", state.Name.ValueString())
+		err := checkAPIResponse(target, rsp.HTTPResponse, rsp.Body)
+		if isAPINotFound(err) {
+			resp.State.RemoveResource(ctx)
+		} else {
+			resp.Diagnostics.AddError("Failed To Update Nomad Cluster", err.Error())
+		}
 		return
 	}
 	if rsp.JSON500 != nil {
@@ -320,33 +326,9 @@ func (r *NomadClusterResource) Delete(ctx context.Context, req resource.DeleteRe
 		return
 	}
 
-	rsp, err := r.client.DeleteGlobalClusterWithResponse(ctx, state.Name.ValueString(), nil)
-	if err != nil {
+	rsp, err := r.client.DeleteGlobalCluster(ctx, state.Name.ValueString(), nil)
+	if err := deleteAPIResource(fmt.Sprintf("Nomad cluster %q", state.Name.ValueString()), rsp, err, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Nomad Cluster", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Nomad Cluster", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting nomad cluster %q, got %s.", state.Name.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -354,33 +336,9 @@ func (r *NomadClusterResource) ImportState(ctx context.Context, req resource.Imp
 	resource.ImportStatePassthroughID(ctx, path.Root("name"), req, resp)
 }
 
-type nomadClusterNotFoundError struct {
-	name string
-}
-
-func (e *nomadClusterNotFoundError) Error() string {
-	return fmt.Sprintf("nomad cluster %q not found", e.name)
-}
-
-func isNomadClusterNotFound(err error) bool {
-	_, ok := err.(*nomadClusterNotFoundError)
-	return ok
-}
-
 func readGlobalCluster(ctx context.Context, client *sdk.ClientWithResponses, name string) (sdk.Cluster, error) {
-	rsp, err := client.GetGlobalClusterWithResponse(ctx, name)
-	if err != nil {
-		return sdk.Cluster{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.Cluster{}, &nomadClusterNotFoundError{name: name}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.Cluster{}, fmt.Errorf("expected 200 response when reading nomad cluster %q, got %s", name, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetGlobalCluster(ctx, name)
+	return readAPIData[sdk.Cluster](fmt.Sprintf("Nomad cluster %q", name), rsp, err)
 }
 
 func buildCreateClusterBody(plan, config NomadClusterResourceModel) (sdk.CreateGlobalClusterJSONRequestBody, diag.Diagnostics) {
