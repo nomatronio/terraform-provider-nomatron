@@ -256,8 +256,7 @@ func (r *AgentResource) Read(ctx context.Context, req resource.ReadRequest, resp
 
 	agent, err := r.readAgent(ctx, agentID)
 	if err != nil {
-		var notFoundErr *agentNotFoundError
-		if ok := errorAs(err, &notFoundErr); ok {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -330,8 +329,14 @@ func (r *AgentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 			return
 		}
 
-		if rsp.JSON404 != nil {
-			resp.State.RemoveResource(ctx)
+		if rsp.StatusCode() == http.StatusNotFound {
+			target := fmt.Sprintf("connectivity agent %q", agentID)
+			err := checkAPIResponse(target, rsp.HTTPResponse, rsp.Body)
+			if isAPINotFound(err) {
+				resp.State.RemoveResource(ctx)
+			} else {
+				resp.Diagnostics.AddError("Failed To Update Connectivity Agent", err.Error())
+			}
 			return
 		}
 
@@ -364,8 +369,14 @@ func (r *AgentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 				return
 			}
 
-			if activateResp.JSON404 != nil {
-				resp.State.RemoveResource(ctx)
+			if activateResp.StatusCode() == http.StatusNotFound {
+				target := fmt.Sprintf("connectivity agent %q", agentID)
+				err := checkAPIResponse(target, activateResp.HTTPResponse, activateResp.Body)
+				if isAPINotFound(err) {
+					resp.State.RemoveResource(ctx)
+				} else {
+					resp.Diagnostics.AddError("Failed To Update Connectivity Agent", err.Error())
+				}
 				return
 			}
 
@@ -395,8 +406,14 @@ func (r *AgentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 				return
 			}
 
-			if deactivateResp.JSON404 != nil {
-				resp.State.RemoveResource(ctx)
+			if deactivateResp.StatusCode() == http.StatusNotFound {
+				target := fmt.Sprintf("connectivity agent %q", agentID)
+				err := checkAPIResponse(target, deactivateResp.HTTPResponse, deactivateResp.Body)
+				if isAPINotFound(err) {
+					resp.State.RemoveResource(ctx)
+				} else {
+					resp.Diagnostics.AddError("Failed To Update Connectivity Agent", err.Error())
+				}
 				return
 			}
 
@@ -415,8 +432,7 @@ func (r *AgentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if currentAgent.Id == uuid.Nil {
 		currentAgent, err = r.readAgent(ctx, agentID)
 		if err != nil {
-			var notFoundErr *agentNotFoundError
-			if ok := errorAs(err, &notFoundErr); ok {
+			if isAPINotFound(err) {
 				resp.State.RemoveResource(ctx)
 				return
 			}
@@ -427,8 +443,7 @@ func (r *AgentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	} else {
 		currentAgent, err = r.readAgent(ctx, currentAgent.Id)
 		if err != nil {
-			var notFoundErr *agentNotFoundError
-			if ok := errorAs(err, &notFoundErr); ok {
+			if isAPINotFound(err) {
 				resp.State.RemoveResource(ctx)
 				return
 			}
@@ -467,32 +482,9 @@ func (r *AgentResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 		}
 	}
 
-	rsp, err := r.client.DeleteConnectivityAgentWithResponse(ctx, agentID)
-	if err != nil {
+	rsp, err := r.client.DeleteConnectivityAgent(ctx, agentID)
+	if err := deleteAPIResource(fmt.Sprintf("connectivity agent %q", agentID), rsp, err, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Connectivity Agent", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-
-	if rsp.JSON400 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Connectivity Agent", formatErrorEnvelope(rsp.JSON400))
-		return
-	}
-
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatErrorEnvelope(rsp.JSON401))
-		return
-	}
-
-	if rsp.StatusCode() != http.StatusOK && rsp.StatusCode() != http.StatusNoContent {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting connectivity agent %q, got %s.", state.ID.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -590,17 +582,14 @@ func (r *AgentResource) resolveAgentID(ctx context.Context, state AgentResourceM
 		Q: &query,
 	}
 
-	rsp, err := r.client.ListConnectivityAgentsWithResponse(ctx, params)
+	rsp, err := r.client.ListConnectivityAgents(ctx, params)
+	data, err := readAPIData[sdk.ListConnectivityAgentsResponseData](fmt.Sprintf("connectivity agent %q", query), rsp, err)
 	if err != nil {
 		return openapi_types.UUID{}, err
 	}
 
-	if rsp.JSON200 == nil {
-		return openapi_types.UUID{}, fmt.Errorf("expected 200 response when listing connectivity agents for %q, got %s", query, rsp.Status())
-	}
-
 	var matches []sdk.ConnectivityAgent
-	for _, agent := range rsp.JSON200.Data.Items {
+	for _, agent := range data.Items {
 		if agent.Name == query {
 			matches = append(matches, agent)
 		}
@@ -616,42 +605,10 @@ func (r *AgentResource) resolveAgentID(ctx context.Context, state AgentResourceM
 	}
 }
 
-type agentNotFoundError struct {
-	id string
-}
-
-func (e *agentNotFoundError) Error() string {
-	return fmt.Sprintf("connectivity agent %q not found", e.id)
-}
-
 func (r *AgentResource) readAgent(ctx context.Context, agentID openapi_types.UUID) (sdk.ConnectivityAgent, error) {
-	rsp, err := r.client.ReadConnectivityAgentWithResponse(ctx, agentID)
-	if err != nil {
-		return sdk.ConnectivityAgent{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.ConnectivityAgent{}, &agentNotFoundError{id: agentID.String()}
-	}
-
-	if rsp.JSON200 == nil {
-		return sdk.ConnectivityAgent{}, fmt.Errorf("expected 200 response when reading connectivity agent %q, got %s", agentID.String(), rsp.Status())
-	}
-
-	return rsp.JSON200.Data.ConnectivityAgent, nil
-}
-
-func errorAs(err error, target interface{}) bool {
-	switch t := target.(type) {
-	case **agentNotFoundError:
-		notFoundErr, ok := err.(*agentNotFoundError)
-		if ok {
-			*t = notFoundErr
-			return true
-		}
-	}
-
-	return false
+	rsp, err := r.client.ReadConnectivityAgent(ctx, agentID)
+	data, err := readAPIData[sdk.ReadConnectivityAgentResponseData](fmt.Sprintf("connectivity agent %q", agentID), rsp, err)
+	return data.ConnectivityAgent, err
 }
 
 func formatErrorEnvelope(apiErr *sdk.ErrorEnvelope) string {

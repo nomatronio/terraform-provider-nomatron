@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -516,17 +515,5 @@ func TestParseJobImportID_Invalid(t *testing.T) {
 
 	if _, _, _, err := parseJobImportID("platform/payments"); err == nil {
 		t.Fatal("expected invalid import id to fail")
-	}
-}
-
-func TestAppJobNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &appJobNotFoundError{orgName: "platform", appSlug: "payments", jobSlug: "web"}
-	if !isAppJobNotFound(err) {
-		t.Fatal("expected appJobNotFoundError to be recognized")
-	}
-	if isAppJobNotFound(errors.New("other")) {
-		t.Fatal("expected non-job error to be ignored")
 	}
 }

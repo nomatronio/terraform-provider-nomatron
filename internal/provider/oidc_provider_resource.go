@@ -274,7 +274,7 @@ func (r *OIDCProviderResource) Read(ctx context.Context, req resource.ReadReques
 
 	provider, err := readOIDCProvider(ctx, r.client, state.Slug.ValueString())
 	if err != nil {
-		if isOIDCProviderNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -318,8 +318,14 @@ func (r *OIDCProviderResource) Update(ctx context.Context, req resource.UpdateRe
 		return
 	}
 
-	if rsp.JSON404 != nil {
-		resp.State.RemoveResource(ctx)
+	if rsp.StatusCode() == http.StatusNotFound {
+		target := fmt.Sprintf("OIDC provider %q", state.Slug.ValueString())
+		err := checkAPIResponse(target, rsp.HTTPResponse, rsp.Body)
+		if isAPINotFound(err) {
+			resp.State.RemoveResource(ctx)
+		} else {
+			resp.Diagnostics.AddError("Failed To Update OIDC Provider", err.Error())
+		}
 		return
 	}
 	if rsp.JSON200 == nil {
@@ -348,7 +354,7 @@ func (r *OIDCProviderResource) Update(ctx context.Context, req resource.UpdateRe
 
 	provider, err := readOIDCProvider(ctx, r.client, state.Slug.ValueString())
 	if err != nil {
-		if isOIDCProviderNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -378,17 +384,9 @@ func (r *OIDCProviderResource) Delete(ctx context.Context, req resource.DeleteRe
 		return
 	}
 
-	rsp, err := r.client.DeleteOIDCProviderWithResponse(ctx, state.Slug.ValueString())
-	if err != nil {
+	rsp, err := r.client.DeleteOIDCProvider(ctx, state.Slug.ValueString())
+	if err := deleteAPIResource(fmt.Sprintf("OIDC provider %q", state.Slug.ValueString()), rsp, err, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete OIDC Provider", err.Error())
-		return
-	}
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK && rsp.StatusCode() != http.StatusNoContent {
-		resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("Expected 200/204 response when deleting OIDC provider %q, got %s.", state.Slug.ValueString(), rsp.Status()))
-		return
 	}
 }
 
@@ -482,31 +480,9 @@ func stateFromOIDCProvider(base OIDCProviderResourceModel, provider sdk.OIDCProv
 	}, nil
 }
 
-type oidcProviderNotFoundError struct {
-	slug string
-}
-
-func (e *oidcProviderNotFoundError) Error() string {
-	return fmt.Sprintf("OIDC provider %q not found", e.slug)
-}
-
-func isOIDCProviderNotFound(err error) bool {
-	_, ok := err.(*oidcProviderNotFoundError)
-	return ok
-}
-
 func readOIDCProvider(ctx context.Context, client *sdk.ClientWithResponses, slug string) (sdk.OIDCProvider, error) {
-	rsp, err := client.GetOIDCProviderWithResponse(ctx, slug)
-	if err != nil {
-		return sdk.OIDCProvider{}, err
-	}
-	if rsp.JSON404 != nil {
-		return sdk.OIDCProvider{}, &oidcProviderNotFoundError{slug: slug}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.OIDCProvider{}, fmt.Errorf("expected 200 response when reading OIDC provider %q, got %s", slug, rsp.Status())
-	}
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetOIDCProvider(ctx, slug)
+	return readAPIData[sdk.OIDCProvider](fmt.Sprintf("OIDC provider %q", slug), rsp, err)
 }
 
 func terraformOptionalString(value types.String) *string {

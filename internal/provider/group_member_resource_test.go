@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -119,51 +118,38 @@ func TestParseGroupMemberID_Invalid(t *testing.T) {
 	}
 }
 
-func TestGroupMemberNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &groupMemberNotFoundError{orgName: "platform", groupName: "admins", username: "jdoe"}
-	if !isGroupMemberNotFound(err) {
-		t.Fatal("expected groupMemberNotFoundError to be recognized")
-	}
-	if isGroupMemberNotFound(errors.New("other")) {
-		t.Fatal("expected non-group-member error to be ignored")
-	}
-}
-
-func TestGroupMemberExists(t *testing.T) {
+func TestReadGroupMember(t *testing.T) {
 	t.Parallel()
 
 	const members = `{"data":[{"user_id":"00000000-0000-4000-8000-000000000001","username":"alice"}]}`
 	const legacyMembers = `{"data":["00000000-0000-4000-8000-000000000001"]}`
 
 	tests := []struct {
-		name         string
-		username     string
-		status       int
-		body         string
-		wantExists   bool
-		wantNotFound bool
-		wantError    string
+		name            string
+		username        string
+		status          int
+		body            string
+		wantAPINotFound bool
+		wantError       string
 	}{
-		{name: "present", username: "alice", status: http.StatusOK, body: members, wantExists: true},
-		{name: "absent", username: "bob", status: http.StatusOK, body: members, wantNotFound: true},
-		{name: "case sensitivity", username: "Alice", status: http.StatusOK, body: members, wantNotFound: true},
-		{name: "unknown group", username: "alice", status: http.StatusNotFound, body: `{"error":"group not found"}`, wantNotFound: true},
-		{name: "empty list", username: "alice", status: http.StatusOK, body: `{"data":[]}`, wantNotFound: true},
+		{name: "present", username: "alice", status: http.StatusOK, body: members},
+		{name: "absent", username: "bob", status: http.StatusOK, body: members, wantError: "member not found"},
+		{name: "case sensitivity", username: "Alice", status: http.StatusOK, body: members, wantError: "member not found"},
+		{name: "unknown group", username: "alice", status: http.StatusNotFound, body: apiNotFoundBody, wantAPINotFound: true, wantError: "target was not found"},
+		{name: "empty list", username: "alice", status: http.StatusOK, body: `{"data":[]}`, wantError: "member not found"},
 		{
 			name:      "unexpected status",
 			username:  "alice",
 			status:    http.StatusInternalServerError,
 			body:      `{"error":"internal server error"}`,
-			wantError: `expected 200 response when listing members for group "platform" in organization "example", got 500 Internal Server Error`,
+			wantError: "internal server error",
 		},
 		{
 			name:      "unsupported include option",
 			username:  "alice",
 			status:    http.StatusOK,
 			body:      legacyMembers,
-			wantError: "include=users",
+			wantError: "server does not support include=users",
 		},
 	}
 
@@ -193,19 +179,19 @@ func TestGroupMemberExists(t *testing.T) {
 				t.Fatalf("failed to create client: %v", err)
 			}
 
-			exists, err := groupMemberExists(t.Context(), client, "example", "platform", tt.username)
-			if exists != tt.wantExists {
-				t.Errorf("expected exists=%t, got %t (error: %v)", tt.wantExists, exists, err)
+			err = readGroupMember(t.Context(), client, "example", "platform", tt.username)
+			if isAPINotFound(err) != tt.wantAPINotFound {
+				t.Errorf("expected confirmed API not-found error=%t, got %v", tt.wantAPINotFound, err)
 			}
-			if isGroupMemberNotFound(err) != tt.wantNotFound {
-				t.Errorf("expected not-found error=%t, got %v", tt.wantNotFound, err)
+			if isCompleteListMiss(err) != strings.Contains(tt.wantError, "member not found") {
+				t.Errorf("expected complete list miss=%t, got %v", strings.Contains(tt.wantError, "member not found"), err)
 			}
 			switch {
 			case tt.wantError != "":
 				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 					t.Errorf("expected error containing %q, got %v", tt.wantError, err)
 				}
-			case !tt.wantNotFound && err != nil:
+			case err != nil:
 				t.Errorf("expected no error, got %v", err)
 			}
 		})
@@ -220,5 +206,7 @@ type groupMemberTestHTTPClient struct {
 func (c groupMemberTestHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	recorder := httptest.NewRecorder()
 	c.handler(recorder, req)
-	return recorder.Result(), nil
+	rsp := recorder.Result()
+	rsp.Request = req
+	return rsp, nil
 }

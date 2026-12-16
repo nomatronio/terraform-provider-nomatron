@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -185,17 +184,5 @@ func TestStateFromServiceAccount_PreservesOptionalFieldsWhenMissing(t *testing.T
 	}
 	if state.CreatedBy.ValueString() != "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" {
 		t.Fatalf("unexpected created_by: %q", state.CreatedBy.ValueString())
-	}
-}
-
-func TestServiceAccountNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &serviceAccountNotFoundError{id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}
-	if !isServiceAccountNotFound(err) {
-		t.Fatal("expected serviceAccountNotFoundError to be recognized")
-	}
-	if isServiceAccountNotFound(errors.New("other")) {
-		t.Fatal("expected non-service-account error to be ignored")
 	}
 }
