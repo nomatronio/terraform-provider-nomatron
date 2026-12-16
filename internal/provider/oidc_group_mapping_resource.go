@@ -191,7 +191,7 @@ func (r *OIDCGroupMappingResource) Read(ctx context.Context, req resource.ReadRe
 
 	mapping, err := readOIDCGroupMapping(ctx, r.client, state.ProviderSlug.ValueString(), mappingID)
 	if err != nil {
-		if isAPINotFound(err) {
+		if isAPINotFound(err) || isCompleteListMiss(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -258,7 +258,7 @@ func readOIDCGroupMapping(ctx context.Context, client *sdk.ClientWithResponses, 
 		}
 	}
 
-	return sdk.OIDCGroupRoleMapping{}, fmt.Errorf("OIDC group mapping %q for provider %q: HTTP 200: mapping not found in the provider mapping list", mappingID, provider)
+	return sdk.OIDCGroupRoleMapping{}, fmt.Errorf("OIDC group mapping %q for provider %q: HTTP 200: mapping not found in the provider mapping list: %w", mappingID, provider, errCompleteListMiss)
 }
 
 func listOIDCGroupMappings(ctx context.Context, client *sdk.ClientWithResponses, provider string) ([]sdk.OIDCGroupRoleMapping, error) {

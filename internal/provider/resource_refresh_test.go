@@ -25,6 +25,8 @@ type resourceResponseCase struct {
 	status                          int
 	gone, redirect, readOnly        bool
 	transportError, bodyError       error
+	nextStatus                      int
+	nextBody                        string
 }
 
 func TestResourceRefreshAndDelete(t *testing.T) {
@@ -52,7 +54,12 @@ func TestResourceRefreshAndDelete(t *testing.T) {
 			},
 			NewOrganizationMemberResource, []string{"example", "alice"}},
 		{"OIDC group mapping", "/auth/providers/example/group-mappings", "/auth/providers/group-mappings/" + mappingID,
-			OIDCGroupMappingResourceModel{ID: types.StringValue(mappingID), ProviderSlug: types.StringValue("example")},
+			OIDCGroupMappingResourceModel{
+				ID: types.StringValue(mappingID), ProviderSlug: types.StringValue("example"),
+				ProviderID:    types.StringValue("00000000-0000-4000-8000-000000000002"),
+				ExternalGroup: types.StringValue("engineering"), Role: types.StringValue("viewer"),
+				Domain: types.StringValue("global"), Enabled: types.BoolValue(true),
+			},
 			NewOIDCGroupMappingResource, []string{mappingID}},
 		{"user", "/users/alice", "/users/alice", UserResourceModel{Username: types.StringValue("alice"), Metadata: types.MapNull(types.StringType)},
 			NewUserResource, []string{"alice"}},
@@ -72,6 +79,7 @@ func TestResourceRefreshAndDelete(t *testing.T) {
 		{name: "redirected 404", contentType: "application/json", body: apiNotFoundBody, status: 404, redirect: true, detail: "redirect"},
 		{name: "bounded redacted 404", contentType: "text/plain", body: "route echoed " + credential + strings.Repeat("x", 1024) + "BODY_END", status: 404, detail: "route echoed [redacted]"},
 		{name: "malformed success", contentType: "application/json", body: `{"data":`, status: 200, detail: "response"},
+		{name: "500", contentType: "application/json", body: `{"errors":[{"message":"internal server error"}]}`, status: 500, detail: "internal server error"},
 		{name: "401", contentType: "application/json", body: `{"errors":[{"message":"authentication required"}]}`, status: 401, detail: "authentication required"},
 		{name: "403", contentType: "application/json", body: `{"errors":[{"message":"access denied for ` + credential + `","code":"NOT_FOUND"}]}`, status: 403, detail: "access denied"},
 		{name: "503", contentType: "text/plain", body: "service unavailable", status: 503, detail: "service unavailable"},
@@ -85,14 +93,29 @@ func TestResourceRefreshAndDelete(t *testing.T) {
 		case "group member":
 			targetCases = append(targetCases,
 				resourceResponseCase{name: "existing member", contentType: "application/json", body: `{"data":[{"username":"alice"}]}`, status: 200, readOnly: true},
-				resourceResponseCase{name: "member absent from list", contentType: "application/json", body: `{"data":[{"username":"bob"}]}`, status: 200, detail: "member not found", readOnly: true},
+				resourceResponseCase{name: "member absent from list", contentType: "application/json", body: `{"data":[{"username":"bob"}]}`, status: 200, gone: true, readOnly: true},
 				resourceResponseCase{name: "member lacks username", contentType: "application/json", body: `{"data":[{"username":"alice"},{"user_id":"00000000-0000-4000-8000-000000000001"}]}`, status: 200, detail: "server does not support include=users", readOnly: true},
 				resourceResponseCase{name: "list of IDs", contentType: "application/json", body: `{"data":["00000000-0000-4000-8000-000000000001"]}`, status: 200, detail: "server does not support include=users", readOnly: true},
+				resourceResponseCase{name: "redirected list", contentType: "application/json", body: `{"data":[]}`, status: 200, redirect: true, detail: "redirect", readOnly: true},
+				resourceResponseCase{name: "incomplete list", contentType: "application/json", body: `{"data":[]}`, status: 200, detail: "unexpected EOF", bodyError: io.ErrUnexpectedEOF, readOnly: true},
 			)
 		case "organization member":
-			targetCases = append(targetCases, resourceResponseCase{name: "member absent from list", contentType: "application/json", body: `{"data":{"items":[]}}`, status: 200, detail: "member not found", readOnly: true})
+			targetCases = append(targetCases,
+				resourceResponseCase{name: "member present in list", contentType: "application/json", body: `{"data":{"items":[{"username":"alice"}],"pagination":{"limit":0,"offset":0,"total":1}}}`, status: 200, readOnly: true},
+				resourceResponseCase{name: "member absent from list", contentType: "application/json", body: `{"data":{"items":[]}}`, status: 200, gone: true, readOnly: true},
+				resourceResponseCase{name: "redirected list", contentType: "application/json", body: `{"data":{"items":[]}}`, status: 200, redirect: true, detail: "redirect", readOnly: true},
+				resourceResponseCase{name: "incomplete list", contentType: "application/json", body: `{"data":{"items":[]}}`, status: 200, detail: "unexpected EOF", bodyError: io.ErrUnexpectedEOF, readOnly: true},
+				resourceResponseCase{name: "paginated list failure", contentType: "application/json", body: `{"data":{"items":[{"username":"bob"}],"pagination":{"limit":1,"offset":0,"total":2}}}`, status: 200, nextStatus: 500, nextBody: `{"errors":[{"message":"internal server error"}]}`, detail: "internal server error", readOnly: true},
+				resourceResponseCase{name: "member absent after all pages", contentType: "application/json", body: `{"data":{"items":[{"username":"bob"}],"pagination":{"limit":1,"offset":0,"total":2}}}`, status: 200, nextStatus: 200, nextBody: `{"data":{"items":[{"username":"carol"}],"pagination":{"limit":1,"offset":1,"total":2}}}`, gone: true, readOnly: true},
+				resourceResponseCase{name: "member present on later page", contentType: "application/json", body: `{"data":{"items":[{"username":"bob"}],"pagination":{"limit":1,"offset":0,"total":2}}}`, status: 200, nextStatus: 200, nextBody: `{"data":{"items":[{"username":"alice"}],"pagination":{"limit":1,"offset":1,"total":2}}}`, readOnly: true},
+			)
 		case "OIDC group mapping":
-			targetCases = append(targetCases, resourceResponseCase{name: "mapping absent from list", contentType: "application/json", body: `{"data":[]}`, status: 200, detail: "mapping not found", readOnly: true})
+			targetCases = append(targetCases,
+				resourceResponseCase{name: "mapping present in list", contentType: "application/json", body: `{"data":[{"id":"` + mappingID + `","provider_id":"00000000-0000-4000-8000-000000000002","external_group":"engineering","role":"viewer","domain":"global","enabled":true}]}`, status: 200, readOnly: true},
+				resourceResponseCase{name: "mapping absent from list", contentType: "application/json", body: `{"data":[]}`, status: 200, gone: true, readOnly: true},
+				resourceResponseCase{name: "redirected list", contentType: "application/json", body: `{"data":[]}`, status: 200, redirect: true, detail: "redirect", readOnly: true},
+				resourceResponseCase{name: "incomplete list", contentType: "application/json", body: `{"data":[]}`, status: 200, detail: "unexpected EOF", bodyError: io.ErrUnexpectedEOF, readOnly: true},
+			)
 		}
 		for _, tc := range targetCases {
 			for _, method := range []string{http.MethodGet, http.MethodDelete} {
@@ -126,13 +149,19 @@ func TestResourceRefreshAndDelete(t *testing.T) {
 								if tc.transportError != nil {
 									return nil, tc.transportError
 								}
+								status, body := tc.status, tc.body
+								if tc.nextStatus != 0 {
+									if offset := req.URL.Query().Get("offset"); offset != "" && offset != "0" {
+										status, body = tc.nextStatus, tc.nextBody
+									}
+								}
 								if tc.redirect {
 									recorder.Header().Set("Location", "/redirected")
 									recorder.WriteHeader(http.StatusTemporaryRedirect)
 								} else {
 									recorder.Header().Set("Content-Type", tc.contentType)
-									recorder.WriteHeader(tc.status)
-									_, _ = io.WriteString(recorder, tc.body)
+									recorder.WriteHeader(status)
+									_, _ = io.WriteString(recorder, body)
 								}
 							}
 							rsp := recorder.Result()

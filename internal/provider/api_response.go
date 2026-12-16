@@ -22,8 +22,15 @@ const (
 
 var errAPINotFound = errors.New("API resource not found")
 
+// errCompleteListMiss means a fully decoded list did not include the resource.
+var errCompleteListMiss = errors.New("not in the complete list")
+
 func isAPINotFound(err error) bool {
 	return errors.Is(err, errAPINotFound)
+}
+
+func isCompleteListMiss(err error) bool {
+	return errors.Is(err, errCompleteListMiss)
 }
 
 func readAPIData[T any](target string, rsp *http.Response, requestErr error) (T, error) {

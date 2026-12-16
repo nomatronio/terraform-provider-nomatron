@@ -183,6 +183,9 @@ func TestReadGroupMember(t *testing.T) {
 			if isAPINotFound(err) != tt.wantAPINotFound {
 				t.Errorf("expected confirmed API not-found error=%t, got %v", tt.wantAPINotFound, err)
 			}
+			if isCompleteListMiss(err) != strings.Contains(tt.wantError, "member not found") {
+				t.Errorf("expected complete list miss=%t, got %v", strings.Contains(tt.wantError, "member not found"), err)
+			}
 			switch {
 			case tt.wantError != "":
 				if err == nil || !strings.Contains(err.Error(), tt.wantError) {

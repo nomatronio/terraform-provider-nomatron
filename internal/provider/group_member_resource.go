@@ -166,7 +166,7 @@ func (r *GroupMemberResource) Read(ctx context.Context, req resource.ReadRequest
 	}
 
 	if err := readGroupMember(ctx, r.client, orgName, groupName, username); err != nil {
-		if isAPINotFound(err) {
+		if isAPINotFound(err) || isCompleteListMiss(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -250,7 +250,7 @@ func readGroupMember(ctx context.Context, client *sdk.ClientWithResponses, orgNa
 		found = found || member.Username == username
 	}
 	if !found {
-		return fmt.Errorf("%s: HTTP 200: member not found in the group member list", target)
+		return fmt.Errorf("%s: HTTP 200: member not found in the group member list: %w", target, errCompleteListMiss)
 	}
 	return nil
 }
