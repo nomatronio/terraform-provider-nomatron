@@ -65,9 +65,9 @@ resource "nomatron_application" "bootstrap_without_repo_validation" {
 
 ### Optional
 
-- `comment_plan_environments` (Set of String) Environment slugs allowed for comment-triggered plans. Defaults to an empty set, which clears the configured allowlist. Setting this on creation or changing it later requires organization admin permissions.
-- `comment_plan_forks_enabled` (Boolean) Allow comment-triggered plans for pull requests from forks. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.
-- `comment_plans_enabled` (Boolean) Enable plans triggered by pull request comments. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.
+- `comment_plan_environments` (Set of String) Environment slugs allowed for comment-triggered plans. When omitted, Terraform keeps the allowlist reported by Nomatron. A new resource plans an empty set and does not send it. An explicit empty set clears the allowlist and requires organization admin permissions.
+- `comment_plan_forks_enabled` (Boolean) Allow comment-triggered plans for pull requests from forks. When omitted, Terraform keeps the value reported by Nomatron. A new resource plans false and does not send the setting. Setting an explicit value requires organization admin permissions.
+- `comment_plans_enabled` (Boolean) Enable plans triggered by pull request comments. When omitted, Terraform keeps the value reported by Nomatron. A new resource plans false and does not send the setting. Setting an explicit value requires organization admin permissions.
 - `description` (String) Application description.
 - `git_provider` (String) Git provider for the repository, such as `github`.
 - `ref` (String) Branch ref tracked when `trigger_mode` is `branch_commit`. Defaults to `main` when omitted.

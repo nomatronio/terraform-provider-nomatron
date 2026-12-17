@@ -11,7 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -112,8 +111,10 @@ func (r *EnvironmentResource) Schema(ctx context.Context, req resource.SchemaReq
 			"fork_plans_allowed": schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
-				Default:             booldefault.StaticBool(false),
-				MarkdownDescription: "Allow plans from forked pull requests in this environment. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.",
+				MarkdownDescription: "Allow plans from forked pull requests in this environment. When omitted, Terraform keeps the value reported by Nomatron. A new resource plans false and does not send the setting. Setting an explicit value requires organization admin permissions.",
+				PlanModifiers: []planmodifier.Bool{
+					preserveOmittedBool(false),
+				},
 			},
 			"fork_plans_effective": schema.BoolAttribute{
 				Computed:            true,
