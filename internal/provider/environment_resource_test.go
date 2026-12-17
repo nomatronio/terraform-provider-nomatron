@@ -107,7 +107,7 @@ func TestStateFromEnvironment(t *testing.T) {
 	state := stateFromEnvironment(EnvironmentResourceModel{
 		OrgName: types.StringValue("platform"),
 		AppSlug: types.StringValue("payments"),
-	}, environmentResponse{Environment: sdk.Environment{
+	}, sdk.Environment{
 		Id:        envID,
 		Slug:      "prod",
 		Name:      "Production",
@@ -116,7 +116,7 @@ func TestStateFromEnvironment(t *testing.T) {
 		Priority:  100,
 		CreatedAt: createdAt,
 		UpdatedAt: updatedAt,
-	}})
+	})
 
 	if state.OrgName.ValueString() != "platform" {
 		t.Fatalf("unexpected org_name: %q", state.OrgName.ValueString())

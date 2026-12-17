@@ -138,7 +138,7 @@ func (d *EnvironmentDataSource) Configure(ctx context.Context, req datasource.Co
 	d.client = client
 }
 
-func flattenEnvironmentDataSource(base EnvironmentDataSourceModel, env environmentResponse) EnvironmentDataSourceModel {
+func flattenEnvironmentDataSource(base EnvironmentDataSourceModel, env sdk.Environment) EnvironmentDataSourceModel {
 	createdAt := types.StringNull()
 	if !env.CreatedAt.IsZero() {
 		createdAt = types.StringValue(env.CreatedAt.Format(time.RFC3339))
@@ -150,7 +150,7 @@ func flattenEnvironmentDataSource(base EnvironmentDataSourceModel, env environme
 	}
 
 	return EnvironmentDataSourceModel{
-		environmentPlanModel: env.terraformModel(),
+		environmentPlanModel: environmentPlanFromEnvironment(env),
 		OrgName:              base.OrgName,
 		AppSlug:              base.AppSlug,
 		Slug:                 base.Slug,

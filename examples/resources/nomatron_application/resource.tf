@@ -9,7 +9,7 @@ resource "nomatron_application" "example" {
   ref          = "main"
 
   comment_plans_enabled      = true
-  comment_plan_environments  = ["prod"]
+  comment_plan_environments  = ["preview"]
   comment_plan_forks_enabled = false
 }
 

@@ -141,7 +141,7 @@ func TestFlattenApplicationDataSource(t *testing.T) {
 	data := flattenApplicationDataSource(ApplicationDataSourceModel{
 		OrgName: types.StringValue("platform"),
 		Slug:    types.StringValue("payments"),
-	}, applicationResponse{App: sdk.App{
+	}, sdk.App{
 		Id:          appID,
 		Slug:        "payments",
 		Name:        "Payments",
@@ -154,7 +154,7 @@ func TestFlattenApplicationDataSource(t *testing.T) {
 		CreatedAt:   createdAt,
 		UpdatedAt:   updatedAt,
 		UpdatedBy:   &updatedBy,
-	}})
+	})
 
 	if data.OrgName.ValueString() != "platform" {
 		t.Fatalf("unexpected org_name: %q", data.OrgName.ValueString())
@@ -206,14 +206,14 @@ func TestFlattenApplicationDataSource_WithNullOptionalFields(t *testing.T) {
 	data := flattenApplicationDataSource(ApplicationDataSourceModel{
 		OrgName: types.StringValue("platform"),
 		Slug:    types.StringValue("payments"),
-	}, applicationResponse{App: sdk.App{
+	}, sdk.App{
 		Id:          appID,
 		Slug:        "payments",
 		Name:        "Payments",
 		ClusterId:   clusterID,
 		RepoUrl:     "https://github.com/nomatron/payments",
 		GitProvider: sdk.Github,
-	}})
+	})
 
 	if !data.Description.IsNull() {
 		t.Fatal("expected description to be null")

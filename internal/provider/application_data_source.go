@@ -185,7 +185,7 @@ func (d *ApplicationDataSource) Configure(ctx context.Context, req datasource.Co
 	d.client = client
 }
 
-func flattenApplicationDataSource(base ApplicationDataSourceModel, app applicationResponse) ApplicationDataSourceModel {
+func flattenApplicationDataSource(base ApplicationDataSourceModel, app sdk.App) ApplicationDataSourceModel {
 	description := types.StringNull()
 	if app.Description != nil {
 		description = types.StringValue(*app.Description)
@@ -229,7 +229,7 @@ func flattenApplicationDataSource(base ApplicationDataSourceModel, app applicati
 	}
 
 	return ApplicationDataSourceModel{
-		applicationPlanModel: app.terraformModel(),
+		applicationPlanModel: applicationPlanFromApp(app),
 		OrgName:              base.OrgName,
 		Slug:                 base.Slug,
 		ID:                   types.StringValue(app.Id.String()),

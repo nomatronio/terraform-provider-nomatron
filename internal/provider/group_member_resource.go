@@ -226,12 +226,9 @@ func (r *GroupMemberResource) ImportState(ctx context.Context, req resource.Impo
 }
 
 func readGroupMember(ctx context.Context, client *sdk.ClientWithResponses, orgName, groupName, username string) error {
-	// The pinned SDK models the default response and does not expose include.
-	rsp, err := client.GetOrganizationsOrgSlugGroupsGroupNameMembers(ctx, orgName, groupName, func(_ context.Context, req *http.Request) error {
-		query := req.URL.Query()
-		query.Set("include", "users")
-		req.URL.RawQuery = query.Encode()
-		return nil
+	include := sdk.GetOrganizationsOrgSlugGroupsGroupNameMembersParamsIncludeUsers
+	rsp, err := client.GetOrganizationsOrgSlugGroupsGroupNameMembers(ctx, orgName, groupName, &sdk.GetOrganizationsOrgSlugGroupsGroupNameMembersParams{
+		Include: &include,
 	})
 	target := fmt.Sprintf("group member %q in group %q in organization %q", username, groupName, orgName)
 	members, err := readAPIData[[]json.RawMessage](target, rsp, err)

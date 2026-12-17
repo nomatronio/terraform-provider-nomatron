@@ -127,7 +127,7 @@ func TestFlattenEnvironmentDataSource(t *testing.T) {
 		OrgName: types.StringValue("platform"),
 		AppSlug: types.StringValue("payments"),
 		Slug:    types.StringValue("prod"),
-	}, environmentResponse{Environment: sdk.Environment{
+	}, sdk.Environment{
 		Id:        envID,
 		Slug:      "prod",
 		Name:      "Production",
@@ -136,7 +136,7 @@ func TestFlattenEnvironmentDataSource(t *testing.T) {
 		Priority:  100,
 		CreatedAt: createdAt,
 		UpdatedAt: updatedAt,
-	}})
+	})
 
 	if data.OrgName.ValueString() != "platform" {
 		t.Fatalf("unexpected org_name: %q", data.OrgName.ValueString())
@@ -180,14 +180,14 @@ func TestFlattenEnvironmentDataSource_WithZeroTimes(t *testing.T) {
 		OrgName: types.StringValue("platform"),
 		AppSlug: types.StringValue("payments"),
 		Slug:    types.StringValue("prod"),
-	}, environmentResponse{Environment: sdk.Environment{
+	}, sdk.Environment{
 		Id:        envID,
 		Slug:      "prod",
 		Name:      "Production",
 		ClusterId: clusterID,
 		Namespace: "payments-prod",
 		Priority:  100,
-	}})
+	})
 
 	if !data.CreatedAt.IsNull() {
 		t.Fatal("expected created_at to be null")

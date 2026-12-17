@@ -1,9 +1,7 @@
 package provider
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -66,83 +64,87 @@ type applicationPlanModel struct {
 	CommentPlanForksEffective        types.Bool `tfsdk:"comment_plan_forks_effective"`
 }
 
-// These fields extend the request and response types of the Nomatron SDK.
-type applicationPlanSettings struct {
-	Enabled      *bool     `json:"comment_plans_enabled,omitempty"`
-	Environments *[]string `json:"comment_plan_environments,omitempty"`
-	ForksEnabled *bool     `json:"comment_plan_forks_enabled,omitempty"`
-}
-
-type applicationPlanResponse struct {
-	applicationPlanSettings
-	Effective *struct {
-		Enabled      *bool `json:"enabled"`
-		Environments *bool `json:"environments"`
-		ForksEnabled *bool `json:"forks_enabled"`
-	} `json:"comment_plan_effective"`
-}
-
-type applicationResponse struct {
-	sdk.App
-	applicationPlanResponse
-}
-
-func (settings applicationPlanResponse) terraformModel() applicationPlanModel {
+func applicationPlanFromApp(app sdk.App) applicationPlanModel {
 	var environments []attr.Value
-	if settings.Environments != nil {
-		environments = make([]attr.Value, 0, len(*settings.Environments))
-		for _, slug := range *settings.Environments {
+	if app.CommentPlanEnvironments != nil {
+		environments = make([]attr.Value, 0, len(*app.CommentPlanEnvironments))
+		for _, slug := range *app.CommentPlanEnvironments {
 			environments = append(environments, types.StringValue(slug))
 		}
 	}
 	result := applicationPlanModel{
-		CommentPlansEnabled:     types.BoolValue(settings.Enabled != nil && *settings.Enabled),
+		CommentPlansEnabled:     types.BoolValue(app.CommentPlansEnabled != nil && *app.CommentPlansEnabled),
 		CommentPlanEnvironments: types.SetValueMust(types.StringType, environments),
-		CommentPlanForksEnabled: types.BoolValue(settings.ForksEnabled != nil && *settings.ForksEnabled),
+		CommentPlanForksEnabled: types.BoolValue(app.CommentPlanForksEnabled != nil && *app.CommentPlanForksEnabled),
 	}
-	if settings.Effective != nil {
-		result.CommentPlansEffective = types.BoolPointerValue(settings.Effective.Enabled)
-		result.CommentPlanEnvironmentsEffective = types.BoolPointerValue(settings.Effective.Environments)
-		result.CommentPlanForksEffective = types.BoolPointerValue(settings.Effective.ForksEnabled)
+	if app.CommentPlanEffective != nil {
+		result.CommentPlansEffective = types.BoolValue(app.CommentPlanEffective.Enabled)
+		result.CommentPlanEnvironmentsEffective = types.BoolValue(app.CommentPlanEffective.Environments)
+		result.CommentPlanForksEffective = types.BoolValue(app.CommentPlanEffective.ForksEnabled)
 	}
 	return result
 }
 
-func (plan applicationPlanModel) requestSettings(ctx context.Context, diags *diag.Diagnostics) applicationPlanSettings {
-	settings := applicationPlanSettings{
-		Enabled:      configuredPlanBool(plan.CommentPlansEnabled),
-		ForksEnabled: configuredPlanBool(plan.CommentPlanForksEnabled),
+func applyApplicationPlanCreate(ctx context.Context, config applicationPlanModel, body *sdk.CreateAppJSONRequestBody, diags *diag.Diagnostics) {
+	body.CommentPlansEnabled = optInPlanBool(config.CommentPlansEnabled)
+	body.CommentPlanForksEnabled = optInPlanBool(config.CommentPlanForksEnabled)
+	if slugs, ok := optInPlanEnvironments(ctx, config.CommentPlanEnvironments, diags); ok {
+		body.CommentPlanEnvironments = &slugs
 	}
-	if !plan.CommentPlanEnvironments.IsNull() && !plan.CommentPlanEnvironments.IsUnknown() {
-		environments := make([]string, 0, len(plan.CommentPlanEnvironments.Elements()))
-		diags.Append(plan.CommentPlanEnvironments.ElementsAs(ctx, &environments, false)...)
-		settings.Environments = &environments
-	}
-	return settings
 }
 
-func configuredPlanBool(value types.Bool) *bool {
-	if value.IsNull() || value.IsUnknown() {
+func applyApplicationPlanUpdate(ctx context.Context, plan, state applicationPlanModel, body *sdk.UpdateAppJSONRequestBody, diags *diag.Diagnostics) {
+	body.CommentPlansEnabled = changedPlanBool(plan.CommentPlansEnabled, state.CommentPlansEnabled)
+	body.CommentPlanForksEnabled = changedPlanBool(plan.CommentPlanForksEnabled, state.CommentPlanForksEnabled)
+	environments := plan.CommentPlanEnvironments
+	priorEnvironments := state.CommentPlanEnvironments
+	if priorEnvironments.IsNull() {
+		priorEnvironments = types.SetValueMust(types.StringType, nil)
+	}
+	if environments.IsNull() || environments.IsUnknown() || environments.Equal(priorEnvironments) {
+		return
+	}
+	slugs := make([]string, 0, len(environments.Elements()))
+	diags.Append(environments.ElementsAs(ctx, &slugs, false)...)
+	if diags.HasError() {
+		return
+	}
+	body.CommentPlanEnvironments = &slugs
+}
+
+// optInPlanBool reports a setting only when configuration turns it on.
+// Omitted and false values stay unset so create does not require organization admin.
+func optInPlanBool(value types.Bool) *bool {
+	if value.IsNull() || value.IsUnknown() || !value.ValueBool() {
 		return nil
 	}
 	return value.ValueBoolPointer()
 }
 
+func optInPlanEnvironments(ctx context.Context, value types.Set, diags *diag.Diagnostics) ([]string, bool) {
+	if value.IsNull() || value.IsUnknown() || len(value.Elements()) == 0 {
+		return nil, false
+	}
+	slugs := make([]string, 0, len(value.Elements()))
+	diags.Append(value.ElementsAs(ctx, &slugs, false)...)
+	if diags.HasError() || len(slugs) == 0 {
+		return nil, false
+	}
+	return slugs, true
+}
+
 func changedPlanBool(plan, state types.Bool) *bool {
+	if plan.IsNull() || plan.IsUnknown() {
+		return nil
+	}
+	// State from an older provider leaves the attribute null. False is already the server default.
+	if state.IsNull() || state.IsUnknown() {
+		return optInPlanBool(plan)
+	}
 	if plan.ValueBool() == state.ValueBool() {
 		return nil
 	}
-	return configuredPlanBool(plan)
-}
-
-func decodePlanSettings[T any](body []byte, diags *diag.Diagnostics) T {
-	var envelope struct {
-		Data T `json:"data"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		diags.AddError("Invalid Plan Settings", "The Nomatron API returned invalid plan settings.")
-	}
-	return envelope.Data
+	return plan.ValueBoolPointer()
 }
 
 func (r *ApplicationResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -383,20 +385,12 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 	}
 
 	// Use configuration presence so server defaults do not require admin permissions.
-	settings := config.requestSettings(ctx, &resp.Diagnostics)
+	applyApplicationPlanCreate(ctx, config.applicationPlanModel, &body, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	payload, err := json.Marshal(struct {
-		sdk.CreateAppJSONRequestBody
-		applicationPlanSettings
-	}{body, settings})
-	if err != nil {
-		resp.Diagnostics.AddError("Failed To Encode Application", err.Error())
-		return
-	}
 	params := createApplicationParams(plan)
-	rsp, err := r.client.CreateAppWithBodyWithResponse(ctx, plan.OrgName.ValueString(), params, "application/json", bytes.NewReader(payload))
+	rsp, err := r.client.CreateAppWithResponse(ctx, plan.OrgName.ValueString(), params, body)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed To Create Application", err.Error())
 		return
@@ -434,11 +428,7 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	settingsResponse := decodePlanSettings[applicationPlanResponse](rsp.Body, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	state := stateFromApplication(plan, applicationResponse{App: rsp.JSON201.Data, applicationPlanResponse: settingsResponse})
+	state := stateFromApplication(plan, rsp.JSON201.Data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -517,32 +507,11 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 		body.ClusterId = &clusterID
 	}
 
-	settings := applicationPlanSettings{
-		Enabled:      changedPlanBool(plan.CommentPlansEnabled, state.CommentPlansEnabled),
-		ForksEnabled: changedPlanBool(plan.CommentPlanForksEnabled, state.CommentPlanForksEnabled),
-	}
-	environments := plan.CommentPlanEnvironments
-	priorEnvironments := state.CommentPlanEnvironments
-	if priorEnvironments.IsNull() {
-		priorEnvironments = types.SetValueMust(types.StringType, nil)
-	}
-	if !environments.IsNull() && !environments.IsUnknown() && !environments.Equal(priorEnvironments) {
-		slugs := make([]string, 0, len(environments.Elements()))
-		resp.Diagnostics.Append(environments.ElementsAs(ctx, &slugs, false)...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		settings.Environments = &slugs
-	}
-	payload, err := json.Marshal(struct {
-		sdk.UpdateAppJSONRequestBody
-		applicationPlanSettings
-	}{body, settings})
-	if err != nil {
-		resp.Diagnostics.AddError("Failed To Encode Application", err.Error())
+	applyApplicationPlanUpdate(ctx, plan.applicationPlanModel, state.applicationPlanModel, &body, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	rsp, err := r.client.UpdateAppWithBodyWithResponse(ctx, state.OrgName.ValueString(), state.Slug.ValueString(), "application/json", bytes.NewReader(payload))
+	rsp, err := r.client.UpdateAppWithResponse(ctx, state.OrgName.ValueString(), state.Slug.ValueString(), body)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed To Update Application", err.Error())
 		return
@@ -582,11 +551,7 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	settingsResponse := decodePlanSettings[applicationPlanResponse](rsp.Body, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	newState := stateFromApplication(plan, applicationResponse{App: rsp.JSON200.Data, applicationPlanResponse: settingsResponse})
+	newState := stateFromApplication(plan, rsp.JSON200.Data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 }
 
@@ -631,12 +596,12 @@ func parseApplicationImportID(raw string) (orgName, slug string, err error) {
 	return parts[0], parts[1], nil
 }
 
-func readApplication(ctx context.Context, client *sdk.ClientWithResponses, orgName, slug string) (applicationResponse, error) {
+func readApplication(ctx context.Context, client *sdk.ClientWithResponses, orgName, slug string) (sdk.App, error) {
 	rsp, err := client.GetApp(ctx, orgName, slug)
-	return readAPIData[applicationResponse](fmt.Sprintf("application %q in organization %q", slug, orgName), rsp, err)
+	return readAPIData[sdk.App](fmt.Sprintf("application %q in organization %q", slug, orgName), rsp, err)
 }
 
-func stateFromApplication(base ApplicationResourceModel, app applicationResponse) ApplicationResourceModel {
+func stateFromApplication(base ApplicationResourceModel, app sdk.App) ApplicationResourceModel {
 	description := base.Description
 	if description.IsUnknown() {
 		description = types.StringNull()
@@ -724,7 +689,7 @@ func stateFromApplication(base ApplicationResourceModel, app applicationResponse
 	}
 
 	return ApplicationResourceModel{
-		applicationPlanModel:     app.terraformModel(),
+		applicationPlanModel:     applicationPlanFromApp(app),
 		OrgName:                  base.OrgName,
 		ID:                       types.StringValue(app.Id.String()),
 		Slug:                     types.StringValue(app.Slug),

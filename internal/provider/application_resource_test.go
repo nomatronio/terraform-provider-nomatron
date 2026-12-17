@@ -128,7 +128,7 @@ func TestStateFromApplication(t *testing.T) {
 	state := stateFromApplication(ApplicationResourceModel{
 		OrgName:                  types.StringValue("platform"),
 		SkipRepoAccessValidation: types.BoolValue(true),
-	}, applicationResponse{App: sdk.App{
+	}, sdk.App{
 		Id:          appID,
 		Slug:        "payments",
 		Name:        "Payments",
@@ -141,7 +141,7 @@ func TestStateFromApplication(t *testing.T) {
 		CreatedAt:   createdAt,
 		UpdatedAt:   updatedAt,
 		UpdatedBy:   &updatedBy,
-	}})
+	})
 
 	if state.OrgName.ValueString() != "platform" {
 		t.Fatalf("unexpected org_name: %q", state.OrgName.ValueString())
@@ -198,14 +198,14 @@ func TestStateFromApplication_WithNullOptionalFields(t *testing.T) {
 		Description: types.StringNull(),
 		Ref:         types.StringValue("main"),
 		VcsGitHubID: types.StringNull(),
-	}, applicationResponse{App: sdk.App{
+	}, sdk.App{
 		Id:          appID,
 		Slug:        "payments",
 		Name:        "Payments",
 		ClusterId:   clusterID,
 		RepoUrl:     "https://github.com/nomatron/payments",
 		GitProvider: sdk.Github,
-	}})
+	})
 
 	if !state.Description.IsNull() {
 		t.Fatal("expected description to be null")
@@ -238,11 +238,11 @@ func TestStateFromApplication_PreservesConfiguredValuesWhenAPIOmitsFields(t *tes
 		ClusterID:   types.StringValue(clusterID),
 		RepoURL:     types.StringValue("https://github.com/nomatron/payments"),
 		GitProvider: types.StringValue("GitHub"),
-	}, applicationResponse{App: sdk.App{
+	}, sdk.App{
 		Id:   appID,
 		Slug: "payments",
 		Name: "Payments",
-	}})
+	})
 
 	if state.ClusterID.ValueString() != clusterID {
 		t.Fatalf("expected cluster_id to be preserved, got %q", state.ClusterID.ValueString())
@@ -512,12 +512,19 @@ func TestCommentPlanSettingsLifecycle(t *testing.T) {
 				return applied.NewState
 			}
 
+			// False and an empty allowlist are the server defaults. Create omits them
+			// so a token without organization admin can still create the resource.
 			explicitOff := maps.Clone(tc.config)
 			maps.Copy(explicitOff, tc.disabled)
-			write(nil, explicitOff, tc.disabled, tc.disabled, tc.disabled)
+			write(nil, explicitOff, tc.disabled, nil, nil)
 
 			// An older configuration works with an API response that omits the new fields.
 			off := write(nil, tc.config, tc.disabled, nil, nil)
+
+			// State written before these attributes existed stores them as null.
+			// A config that still omits them must not send the fields or turn them on.
+			legacy := nullPlanSettingsState(t, off, resourceType, tc.disabled, tc.effective)
+			write(legacy, tc.config, tc.disabled, nil, nil)
 			config := maps.Clone(tc.config)
 			config["name"] = "Renamed"
 			off = write(off, config, tc.disabled, nil, nil)
@@ -573,6 +580,21 @@ type planSettingsTestProvider struct {
 func (p *planSettingsTestProvider) Configure(_ context.Context, _ provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	resp.ResourceData = p.client
 	resp.DataSourceData = p.client
+}
+
+func nullPlanSettingsState(t *testing.T, state *tfprotov6.DynamicValue, typ tftypes.Type, groups ...map[string]any) *tfprotov6.DynamicValue {
+	t.Helper()
+	fields := planSettingsTestValues(t, state, typ)
+	for _, group := range groups {
+		for key := range group {
+			fields[key] = tftypes.NewValue(fields[key].Type(), nil)
+		}
+	}
+	value, err := tfprotov6.NewDynamicValue(typ, tftypes.NewValue(typ, fields))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &value
 }
 
 func planSettingsTestJSON(t *testing.T, fields map[string]any) *tfprotov6.DynamicValue {
