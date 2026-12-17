@@ -49,6 +49,8 @@ func TestEnvironmentResource_Schema(t *testing.T) {
 	r.Schema(context.Background(), resource.SchemaRequest{}, resp)
 
 	attrs := resp.Schema.Attributes
+	assertResourceBoolAttribute(t, attrs, "fork_plans_allowed", false, true, true)
+	assertResourceBoolAttribute(t, attrs, "fork_plans_effective", false, false, true)
 
 	assertResourceStringAttribute(t, attrs, "org_name", true, false, false, false)
 	assertResourceStringAttribute(t, attrs, "app_slug", true, false, false, false)

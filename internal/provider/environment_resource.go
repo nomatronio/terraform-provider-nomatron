@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -29,6 +30,7 @@ func NewEnvironmentResource() resource.Resource {
 }
 
 type EnvironmentResourceModel struct {
+	environmentPlanModel
 	OrgName   types.String `tfsdk:"org_name"`
 	AppSlug   types.String `tfsdk:"app_slug"`
 	ID        types.String `tfsdk:"id"`
@@ -39,6 +41,18 @@ type EnvironmentResourceModel struct {
 	Priority  types.Int64  `tfsdk:"priority"`
 	CreatedAt types.String `tfsdk:"created_at"`
 	UpdatedAt types.String `tfsdk:"updated_at"`
+}
+
+type environmentPlanModel struct {
+	ForkPlansAllowed   types.Bool `tfsdk:"fork_plans_allowed"`
+	ForkPlansEffective types.Bool `tfsdk:"fork_plans_effective"`
+}
+
+func environmentPlanFromEnvironment(env sdk.Environment) environmentPlanModel {
+	return environmentPlanModel{
+		ForkPlansAllowed:   types.BoolValue(env.ForkPlansAllowed != nil && *env.ForkPlansAllowed),
+		ForkPlansEffective: types.BoolPointerValue(env.ForkPlansEffective),
+	}
 }
 
 func (r *EnvironmentResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -95,6 +109,16 @@ func (r *EnvironmentResource) Schema(ctx context.Context, req resource.SchemaReq
 				Required:            true,
 				MarkdownDescription: "Relative environment priority used by Nomatron.",
 			},
+			"fork_plans_allowed": schema.BoolAttribute{
+				Optional:            true,
+				Computed:            true,
+				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Allow plans from forked pull requests in this environment. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.",
+			},
+			"fork_plans_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether fork plans are allowed in this environment under the effective Nomatron policy.",
+			},
 			"created_at": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Timestamp when the environment was created.",
@@ -131,9 +155,10 @@ func (r *EnvironmentResource) Configure(ctx context.Context, req resource.Config
 }
 
 func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan EnvironmentResourceModel
+	var plan, config EnvironmentResourceModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -152,6 +177,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
+	body.ForkPlansAllowed = optInPlanBool(config.ForkPlansAllowed)
 	rsp, err := r.client.CreateEnvironmentWithResponse(ctx, plan.OrgName.ValueString(), plan.AppSlug.ValueString(), body)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed To Create Environment", err.Error())
@@ -258,6 +284,7 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
+	body.ForkPlansAllowed = changedPlanBool(plan.ForkPlansAllowed, state.ForkPlansAllowed)
 	rsp, err := r.client.UpdateEnvironmentWithResponse(ctx, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString(), body)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed To Update Environment", err.Error())
@@ -456,16 +483,17 @@ func stateFromEnvironment(base EnvironmentResourceModel, env sdk.Environment) En
 	}
 
 	return EnvironmentResourceModel{
-		OrgName:   base.OrgName,
-		AppSlug:   base.AppSlug,
-		ID:        types.StringValue(env.Id.String()),
-		Slug:      types.StringValue(env.Slug),
-		Name:      types.StringValue(env.Name),
-		ClusterID: types.StringValue(env.ClusterId.String()),
-		Namespace: types.StringValue(env.Namespace),
-		Priority:  types.Int64Value(int64(env.Priority)),
-		CreatedAt: createdAt,
-		UpdatedAt: updatedAt,
+		environmentPlanModel: environmentPlanFromEnvironment(env),
+		OrgName:              base.OrgName,
+		AppSlug:              base.AppSlug,
+		ID:                   types.StringValue(env.Id.String()),
+		Slug:                 types.StringValue(env.Slug),
+		Name:                 types.StringValue(env.Name),
+		ClusterID:            types.StringValue(env.ClusterId.String()),
+		Namespace:            types.StringValue(env.Namespace),
+		Priority:             types.Int64Value(int64(env.Priority)),
+		CreatedAt:            createdAt,
+		UpdatedAt:            updatedAt,
 	}
 }
 

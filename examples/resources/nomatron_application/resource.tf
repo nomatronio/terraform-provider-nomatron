@@ -7,6 +7,10 @@ resource "nomatron_application" "example" {
   git_provider = "github"
   trigger_mode = "branch_commit"
   ref          = "main"
+
+  comment_plans_enabled      = true
+  comment_plan_environments  = ["preview"]
+  comment_plan_forks_enabled = false
 }
 
 resource "nomatron_application" "tagged_release" {

@@ -22,6 +22,10 @@ resource "nomatron_application" "example" {
   git_provider = "github"
   trigger_mode = "branch_commit"
   ref          = "main"
+
+  comment_plans_enabled      = true
+  comment_plan_environments  = ["preview"]
+  comment_plan_forks_enabled = false
 }
 
 resource "nomatron_application" "tagged_release" {
@@ -61,6 +65,9 @@ resource "nomatron_application" "bootstrap_without_repo_validation" {
 
 ### Optional
 
+- `comment_plan_environments` (Set of String) Environment slugs allowed for comment-triggered plans. Defaults to an empty set, which clears the configured allowlist. Setting this on creation or changing it later requires organization admin permissions.
+- `comment_plan_forks_enabled` (Boolean) Allow comment-triggered plans for pull requests from forks. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.
+- `comment_plans_enabled` (Boolean) Enable plans triggered by pull request comments. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.
 - `description` (String) Application description.
 - `git_provider` (String) Git provider for the repository, such as `github`.
 - `ref` (String) Branch ref tracked when `trigger_mode` is `branch_commit`. Defaults to `main` when omitted.
@@ -73,6 +80,9 @@ resource "nomatron_application" "bootstrap_without_repo_validation" {
 
 ### Read-Only
 
+- `comment_plan_environments_effective` (Boolean) Whether the comment plan environment allowlist is in effect, as reported by Nomatron.
+- `comment_plan_forks_effective` (Boolean) Whether comment-triggered plans from forks are in effect, as reported by Nomatron.
+- `comment_plans_effective` (Boolean) Whether comment-triggered plans are in effect, as reported by Nomatron.
 - `created_at` (String) Timestamp when the application was created.
 - `id` (String) Application ID.
 - `updated_at` (String) Timestamp when the application was last updated.
