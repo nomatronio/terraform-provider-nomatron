@@ -22,6 +22,7 @@ func NewEnvironmentDataSource() datasource.DataSource {
 }
 
 type EnvironmentDataSourceModel struct {
+	environmentPlanModel
 	OrgName   types.String `tfsdk:"org_name"`
 	AppSlug   types.String `tfsdk:"app_slug"`
 	Slug      types.String `tfsdk:"slug"`
@@ -73,6 +74,14 @@ func (d *EnvironmentDataSource) Schema(ctx context.Context, req datasource.Schem
 			"priority": schema.Int64Attribute{
 				Computed:            true,
 				MarkdownDescription: "Relative environment priority used by Nomatron.",
+			},
+			"fork_plans_allowed": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether plans from forked pull requests are allowed in the environment settings.",
+			},
+			"fork_plans_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether fork plans are allowed in this environment under the effective Nomatron policy.",
 			},
 			"created_at": schema.StringAttribute{
 				Computed:            true,
@@ -129,7 +138,7 @@ func (d *EnvironmentDataSource) Configure(ctx context.Context, req datasource.Co
 	d.client = client
 }
 
-func flattenEnvironmentDataSource(base EnvironmentDataSourceModel, env sdk.Environment) EnvironmentDataSourceModel {
+func flattenEnvironmentDataSource(base EnvironmentDataSourceModel, env environmentResponse) EnvironmentDataSourceModel {
 	createdAt := types.StringNull()
 	if !env.CreatedAt.IsZero() {
 		createdAt = types.StringValue(env.CreatedAt.Format(time.RFC3339))
@@ -141,15 +150,16 @@ func flattenEnvironmentDataSource(base EnvironmentDataSourceModel, env sdk.Envir
 	}
 
 	return EnvironmentDataSourceModel{
-		OrgName:   base.OrgName,
-		AppSlug:   base.AppSlug,
-		Slug:      base.Slug,
-		ID:        types.StringValue(env.Id.String()),
-		Name:      types.StringValue(env.Name),
-		ClusterID: types.StringValue(env.ClusterId.String()),
-		Namespace: types.StringValue(env.Namespace),
-		Priority:  types.Int64Value(int64(env.Priority)),
-		CreatedAt: createdAt,
-		UpdatedAt: updatedAt,
+		environmentPlanModel: env.terraformModel(),
+		OrgName:              base.OrgName,
+		AppSlug:              base.AppSlug,
+		Slug:                 base.Slug,
+		ID:                   types.StringValue(env.Id.String()),
+		Name:                 types.StringValue(env.Name),
+		ClusterID:            types.StringValue(env.ClusterId.String()),
+		Namespace:            types.StringValue(env.Namespace),
+		Priority:             types.Int64Value(int64(env.Priority)),
+		CreatedAt:            createdAt,
+		UpdatedAt:            updatedAt,
 	}
 }

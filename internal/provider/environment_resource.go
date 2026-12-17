@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -29,6 +32,7 @@ func NewEnvironmentResource() resource.Resource {
 }
 
 type EnvironmentResourceModel struct {
+	environmentPlanModel
 	OrgName   types.String `tfsdk:"org_name"`
 	AppSlug   types.String `tfsdk:"app_slug"`
 	ID        types.String `tfsdk:"id"`
@@ -39,6 +43,32 @@ type EnvironmentResourceModel struct {
 	Priority  types.Int64  `tfsdk:"priority"`
 	CreatedAt types.String `tfsdk:"created_at"`
 	UpdatedAt types.String `tfsdk:"updated_at"`
+}
+
+type environmentPlanModel struct {
+	ForkPlansAllowed   types.Bool `tfsdk:"fork_plans_allowed"`
+	ForkPlansEffective types.Bool `tfsdk:"fork_plans_effective"`
+}
+
+type environmentPlanSettings struct {
+	ForksAllowed *bool `json:"fork_plans_allowed,omitempty"`
+}
+
+type environmentPlanResponse struct {
+	environmentPlanSettings
+	ForksEffective *bool `json:"fork_plans_effective"`
+}
+
+type environmentResponse struct {
+	sdk.Environment
+	environmentPlanResponse
+}
+
+func (settings environmentPlanResponse) terraformModel() environmentPlanModel {
+	return environmentPlanModel{
+		ForkPlansAllowed:   types.BoolValue(settings.ForksAllowed != nil && *settings.ForksAllowed),
+		ForkPlansEffective: types.BoolPointerValue(settings.ForksEffective),
+	}
 }
 
 func (r *EnvironmentResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -95,6 +125,16 @@ func (r *EnvironmentResource) Schema(ctx context.Context, req resource.SchemaReq
 				Required:            true,
 				MarkdownDescription: "Relative environment priority used by Nomatron.",
 			},
+			"fork_plans_allowed": schema.BoolAttribute{
+				Optional:            true,
+				Computed:            true,
+				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Allow plans from forked pull requests in this environment. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.",
+			},
+			"fork_plans_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether fork plans are allowed in this environment under the effective Nomatron policy.",
+			},
 			"created_at": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Timestamp when the environment was created.",
@@ -131,9 +171,10 @@ func (r *EnvironmentResource) Configure(ctx context.Context, req resource.Config
 }
 
 func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan EnvironmentResourceModel
+	var plan, config EnvironmentResourceModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -152,7 +193,15 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	rsp, err := r.client.CreateEnvironmentWithResponse(ctx, plan.OrgName.ValueString(), plan.AppSlug.ValueString(), body)
+	payload, err := json.Marshal(struct {
+		sdk.CreateEnvironmentJSONRequestBody
+		environmentPlanSettings
+	}{body, environmentPlanSettings{ForksAllowed: configuredPlanBool(config.ForkPlansAllowed)}})
+	if err != nil {
+		resp.Diagnostics.AddError("Failed To Encode Environment", err.Error())
+		return
+	}
+	rsp, err := r.client.CreateEnvironmentWithBodyWithResponse(ctx, plan.OrgName.ValueString(), plan.AppSlug.ValueString(), "application/json", bytes.NewReader(payload))
 	if err != nil {
 		resp.Diagnostics.AddError("Failed To Create Environment", err.Error())
 		return
@@ -190,9 +239,13 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	environment := rsp.JSON201.Data
-	if priorityUpdateRequired(plan, environment) {
-		updated, err := updateEnvironmentPriority(ctx, r.client, plan, environment)
+	settings := decodePlanSettings[environmentPlanResponse](rsp.Body, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	environment := environmentResponse{Environment: rsp.JSON201.Data, environmentPlanResponse: settings}
+	if priorityUpdateRequired(plan, environment.Environment) {
+		updated, err := updateEnvironmentPriority(ctx, r.client, plan, environment.Environment)
 		if err != nil {
 			resp.Diagnostics.AddError("Failed To Set Environment Priority", err.Error())
 			return
@@ -258,7 +311,15 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	rsp, err := r.client.UpdateEnvironmentWithResponse(ctx, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString(), body)
+	payload, err := json.Marshal(struct {
+		sdk.UpdateEnvironmentJSONRequestBody
+		environmentPlanSettings
+	}{body, environmentPlanSettings{ForksAllowed: changedPlanBool(plan.ForkPlansAllowed, state.ForkPlansAllowed)}})
+	if err != nil {
+		resp.Diagnostics.AddError("Failed To Encode Environment", err.Error())
+		return
+	}
+	rsp, err := r.client.UpdateEnvironmentWithBodyWithResponse(ctx, state.OrgName.ValueString(), state.AppSlug.ValueString(), state.Slug.ValueString(), "application/json", bytes.NewReader(payload))
 	if err != nil {
 		resp.Diagnostics.AddError("Failed To Update Environment", err.Error())
 		return
@@ -298,7 +359,11 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	newState := stateFromEnvironment(plan, rsp.JSON200.Data)
+	settings := decodePlanSettings[environmentPlanResponse](rsp.Body, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	newState := stateFromEnvironment(plan, environmentResponse{Environment: rsp.JSON200.Data, environmentPlanResponse: settings})
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 }
 
@@ -344,9 +409,9 @@ func parseEnvironmentImportID(raw string) (orgName, appSlug, environmentSlug str
 	return parts[0], parts[1], parts[2], nil
 }
 
-func readEnvironment(ctx context.Context, client *sdk.ClientWithResponses, orgName, appSlug, environmentSlug string) (sdk.Environment, error) {
+func readEnvironment(ctx context.Context, client *sdk.ClientWithResponses, orgName, appSlug, environmentSlug string) (environmentResponse, error) {
 	rsp, err := client.GetEnvironment(ctx, orgName, appSlug, environmentSlug)
-	return readAPIData[sdk.Environment](fmt.Sprintf("environment %q in application %q in organization %q", environmentSlug, appSlug, orgName), rsp, err)
+	return readAPIData[environmentResponse](fmt.Sprintf("environment %q in application %q in organization %q", environmentSlug, appSlug, orgName), rsp, err)
 }
 
 func buildCreateEnvironmentBody(plan EnvironmentResourceModel) (sdk.CreateEnvironmentJSONRequestBody, diag.Diagnostics) {
@@ -405,7 +470,7 @@ func priorityUpdateRequired(plan EnvironmentResourceModel, env sdk.Environment) 
 	return env.Priority != int(plan.Priority.ValueInt64())
 }
 
-func updateEnvironmentPriority(ctx context.Context, client *sdk.ClientWithResponses, plan EnvironmentResourceModel, env sdk.Environment) (sdk.Environment, error) {
+func updateEnvironmentPriority(ctx context.Context, client *sdk.ClientWithResponses, plan EnvironmentResourceModel, env sdk.Environment) (environmentResponse, error) {
 	priority := int(plan.Priority.ValueInt64())
 	body := sdk.UpdateEnvironmentJSONRequestBody{
 		Priority: &priority,
@@ -419,32 +484,37 @@ func updateEnvironmentPriority(ctx context.Context, client *sdk.ClientWithRespon
 		body,
 	)
 	if err != nil {
-		return sdk.Environment{}, err
+		return environmentResponse{}, err
 	}
 
 	if rsp.JSON400 != nil {
-		return sdk.Environment{}, fmt.Errorf("failed to update environment priority: %s", formatAPIError(rsp.JSON400))
+		return environmentResponse{}, fmt.Errorf("failed to update environment priority: %s", formatAPIError(rsp.JSON400))
 	}
 	if rsp.JSON401 != nil {
-		return sdk.Environment{}, fmt.Errorf("unauthorized updating environment priority: %s", formatAPIError(rsp.JSON401))
+		return environmentResponse{}, fmt.Errorf("unauthorized updating environment priority: %s", formatAPIError(rsp.JSON401))
 	}
 	if rsp.JSON403 != nil {
-		return sdk.Environment{}, fmt.Errorf("forbidden updating environment priority: %s", formatAPIError(rsp.JSON403))
+		return environmentResponse{}, fmt.Errorf("forbidden updating environment priority: %s", formatAPIError(rsp.JSON403))
 	}
 	if rsp.JSON404 != nil {
-		return sdk.Environment{}, fmt.Errorf("environment %q in app %q in org %q not found after create", env.Slug, plan.AppSlug.ValueString(), plan.OrgName.ValueString())
+		return environmentResponse{}, fmt.Errorf("environment %q in app %q in org %q not found after create", env.Slug, plan.AppSlug.ValueString(), plan.OrgName.ValueString())
 	}
 	if rsp.JSON500 != nil {
-		return sdk.Environment{}, fmt.Errorf("failed to update environment priority: %s", formatAPIError(rsp.JSON500))
+		return environmentResponse{}, fmt.Errorf("failed to update environment priority: %s", formatAPIError(rsp.JSON500))
 	}
 	if rsp.JSON200 == nil {
-		return sdk.Environment{}, fmt.Errorf("expected 200 response when updating environment priority, got %s", rsp.Status())
+		return environmentResponse{}, fmt.Errorf("expected 200 response when updating environment priority, got %s", rsp.Status())
 	}
 
-	return rsp.JSON200.Data, nil
+	var diags diag.Diagnostics
+	settings := decodePlanSettings[environmentPlanResponse](rsp.Body, &diags)
+	if diags.HasError() {
+		return environmentResponse{}, fmt.Errorf("the Nomatron API returned invalid plan settings")
+	}
+	return environmentResponse{Environment: rsp.JSON200.Data, environmentPlanResponse: settings}, nil
 }
 
-func stateFromEnvironment(base EnvironmentResourceModel, env sdk.Environment) EnvironmentResourceModel {
+func stateFromEnvironment(base EnvironmentResourceModel, env environmentResponse) EnvironmentResourceModel {
 	createdAt := types.StringNull()
 	if !env.CreatedAt.IsZero() {
 		createdAt = types.StringValue(env.CreatedAt.Format(time.RFC3339))
@@ -456,16 +526,17 @@ func stateFromEnvironment(base EnvironmentResourceModel, env sdk.Environment) En
 	}
 
 	return EnvironmentResourceModel{
-		OrgName:   base.OrgName,
-		AppSlug:   base.AppSlug,
-		ID:        types.StringValue(env.Id.String()),
-		Slug:      types.StringValue(env.Slug),
-		Name:      types.StringValue(env.Name),
-		ClusterID: types.StringValue(env.ClusterId.String()),
-		Namespace: types.StringValue(env.Namespace),
-		Priority:  types.Int64Value(int64(env.Priority)),
-		CreatedAt: createdAt,
-		UpdatedAt: updatedAt,
+		environmentPlanModel: env.terraformModel(),
+		OrgName:              base.OrgName,
+		AppSlug:              base.AppSlug,
+		ID:                   types.StringValue(env.Id.String()),
+		Slug:                 types.StringValue(env.Slug),
+		Name:                 types.StringValue(env.Name),
+		ClusterID:            types.StringValue(env.ClusterId.String()),
+		Namespace:            types.StringValue(env.Namespace),
+		Priority:             types.Int64Value(int64(env.Priority)),
+		CreatedAt:            createdAt,
+		UpdatedAt:            updatedAt,
 	}
 }
 

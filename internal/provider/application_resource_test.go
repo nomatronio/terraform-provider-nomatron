@@ -2,13 +2,23 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/nomatronio/nomatron/pkg/api/sdk"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
@@ -61,6 +71,11 @@ func TestApplicationResource_Schema(t *testing.T) {
 	assertResourceStringAttribute(t, attrs, "ref", false, true, true, false)
 	assertResourceStringAttribute(t, attrs, "vcs_github_id", false, true, false, false)
 	assertResourceBoolAttribute(t, attrs, "skip_repo_access_validation", false, true, false)
+	assertResourceBoolAttribute(t, attrs, "comment_plans_enabled", false, true, true)
+	assertResourceBoolAttribute(t, attrs, "comment_plan_forks_enabled", false, true, true)
+	assertResourceBoolAttribute(t, attrs, "comment_plans_effective", false, false, true)
+	assertResourceBoolAttribute(t, attrs, "comment_plan_environments_effective", false, false, true)
+	assertResourceBoolAttribute(t, attrs, "comment_plan_forks_effective", false, false, true)
 	assertResourceStringAttribute(t, attrs, "created_at", false, false, true, false)
 	assertResourceStringAttribute(t, attrs, "updated_at", false, false, true, false)
 	assertResourceStringAttribute(t, attrs, "updated_by", false, false, true, false)
@@ -113,7 +128,7 @@ func TestStateFromApplication(t *testing.T) {
 	state := stateFromApplication(ApplicationResourceModel{
 		OrgName:                  types.StringValue("platform"),
 		SkipRepoAccessValidation: types.BoolValue(true),
-	}, sdk.App{
+	}, applicationResponse{App: sdk.App{
 		Id:          appID,
 		Slug:        "payments",
 		Name:        "Payments",
@@ -126,7 +141,7 @@ func TestStateFromApplication(t *testing.T) {
 		CreatedAt:   createdAt,
 		UpdatedAt:   updatedAt,
 		UpdatedBy:   &updatedBy,
-	})
+	}})
 
 	if state.OrgName.ValueString() != "platform" {
 		t.Fatalf("unexpected org_name: %q", state.OrgName.ValueString())
@@ -183,14 +198,14 @@ func TestStateFromApplication_WithNullOptionalFields(t *testing.T) {
 		Description: types.StringNull(),
 		Ref:         types.StringValue("main"),
 		VcsGitHubID: types.StringNull(),
-	}, sdk.App{
+	}, applicationResponse{App: sdk.App{
 		Id:          appID,
 		Slug:        "payments",
 		Name:        "Payments",
 		ClusterId:   clusterID,
 		RepoUrl:     "https://github.com/nomatron/payments",
 		GitProvider: sdk.Github,
-	})
+	}})
 
 	if !state.Description.IsNull() {
 		t.Fatal("expected description to be null")
@@ -223,11 +238,11 @@ func TestStateFromApplication_PreservesConfiguredValuesWhenAPIOmitsFields(t *tes
 		ClusterID:   types.StringValue(clusterID),
 		RepoURL:     types.StringValue("https://github.com/nomatron/payments"),
 		GitProvider: types.StringValue("GitHub"),
-	}, sdk.App{
+	}, applicationResponse{App: sdk.App{
 		Id:   appID,
 		Slug: "payments",
 		Name: "Payments",
-	})
+	}})
 
 	if state.ClusterID.ValueString() != clusterID {
 		t.Fatalf("expected cluster_id to be preserved, got %q", state.ClusterID.ValueString())
@@ -313,5 +328,291 @@ func TestParseApplicationImportID_Invalid(t *testing.T) {
 
 	if _, _, err := parseApplicationImportID("platform"); err == nil {
 		t.Fatal("expected invalid import id to fail")
+	}
+}
+
+func TestCommentPlanSettingsLifecycle(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		importID     string
+		createPath   string
+		readPath     string
+		config       map[string]any
+		lookup       map[string]any
+		enabled      map[string]any
+		disabled     map[string]any
+		apiEffective map[string]any
+		effective    map[string]any
+	}{
+		{
+			name:       "application",
+			importID:   "example/example-app",
+			createPath: "/organizations/example/apps",
+			readPath:   "/organizations/example/apps/example-app",
+			config: map[string]any{
+				"org_name": "example", "slug": "example-app", "name": "Example App",
+				"cluster_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+				"repo_url":   "https://example.com/example/app",
+			},
+			lookup: map[string]any{"org_name": "example", "slug": "example-app"},
+			enabled: map[string]any{
+				"comment_plans_enabled": true, "comment_plan_environments": []any{"preview"}, "comment_plan_forks_enabled": true,
+			},
+			disabled: map[string]any{
+				"comment_plans_enabled": false, "comment_plan_environments": []any{}, "comment_plan_forks_enabled": false,
+			},
+			apiEffective: map[string]any{"comment_plan_effective": map[string]any{
+				"enabled": true, "environments": true, "forks_enabled": false,
+			}},
+			effective: map[string]any{
+				"comment_plans_effective": true, "comment_plan_environments_effective": true, "comment_plan_forks_effective": false,
+			},
+		},
+		{
+			name:       "environment",
+			importID:   "example/example-app/preview",
+			createPath: "/organizations/example/apps/example-app/environments",
+			readPath:   "/organizations/example/apps/example-app/environments/preview",
+			config: map[string]any{
+				"org_name": "example", "app_slug": "example-app", "slug": "preview",
+				"name": "Preview", "cluster_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+				"namespace": "example-preview", "priority": 100,
+			},
+			lookup:       map[string]any{"org_name": "example", "app_slug": "example-app", "slug": "preview"},
+			enabled:      map[string]any{"fork_plans_allowed": true},
+			disabled:     map[string]any{"fork_plans_allowed": false},
+			apiEffective: map[string]any{"fork_plans_effective": false},
+			effective:    map[string]any{"fork_plans_effective": false},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			typeName := "nomatron_" + tc.name
+			var wantMethod string
+			var wantSettings, responseFields map[string]any
+			requests := 0
+			client, err := sdk.NewClientWithResponses("https://example.com", sdk.WithHTTPClient(&http.Client{
+				Transport: resourceTestTransport(func(req *http.Request) (*http.Response, error) {
+					requests++
+					wantPath := tc.readPath
+					if wantMethod == http.MethodPost {
+						wantPath = tc.createPath
+					}
+					if req.Method != wantMethod || req.URL.Path != wantPath {
+						return nil, fmt.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+					}
+					recorder := httptest.NewRecorder()
+					recorder.Header().Set("Content-Type", "application/json")
+					if req.Method != http.MethodGet {
+						defer req.Body.Close()
+						body := make(map[string]any)
+						if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+							return nil, err
+						}
+						for key := range tc.disabled {
+							got, sent := body[key]
+							want, expected := wantSettings[key]
+							if sent != expected || !reflect.DeepEqual(got, want) {
+								t.Errorf("%s %s = %#v (present %t), want %#v (present %t)", req.Method, key, got, sent, want, expected)
+							}
+						}
+					}
+					if req.Method == http.MethodPost {
+						recorder.WriteHeader(http.StatusCreated)
+					}
+					if err := json.NewEncoder(recorder).Encode(map[string]any{"data": responseFields}); err != nil {
+						return nil, err
+					}
+					result := recorder.Result()
+					result.Request = req
+					return result, nil
+				}),
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := providerserver.NewProtocol6(&planSettingsTestProvider{client: client})()
+			configured, err := server.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{
+				Config: planSettingsTestJSON(t, map[string]any{"address": "https://example.com"}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPlanSettingsDiagnostics(t, configured.Diagnostics)
+
+			schemas, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resourceType := schemas.ResourceSchemas[typeName].ValueType()
+			dataSourceType := schemas.DataSourceSchemas[typeName].ValueType()
+
+			write := func(prior *tfprotov6.DynamicValue, config, planned, request, apiResponse map[string]any) *tfprotov6.DynamicValue {
+				t.Helper()
+				requests = 0
+				wantMethod, wantSettings = http.MethodPatch, request
+				if prior == nil {
+					prior = planSettingsTestJSON(t, nil)
+					wantMethod = http.MethodPost
+				}
+				responseFields = maps.Clone(config)
+				responseFields["id"] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+				maps.Copy(responseFields, apiResponse)
+				for key := range tc.lookup {
+					if key != "slug" {
+						delete(responseFields, key)
+					}
+				}
+				configValue := planSettingsTestJSON(t, config)
+				proposed := planSettingsTestValues(t, configValue, resourceType)
+				priorValue, err := prior.Unmarshal(resourceType)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !priorValue.IsNull() {
+					var priorFields map[string]tftypes.Value
+					if err := priorValue.As(&priorFields); err != nil {
+						t.Fatal(err)
+					}
+					for _, attr := range schemas.ResourceSchemas[typeName].Block.Attributes {
+						if attr.Computed && proposed[attr.Name].IsNull() {
+							proposed[attr.Name] = priorFields[attr.Name]
+						}
+					}
+				}
+				proposedValue, err := tfprotov6.NewDynamicValue(resourceType, tftypes.NewValue(resourceType, proposed))
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{
+					TypeName: typeName, PriorState: prior, Config: configValue, ProposedNewState: &proposedValue,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkPlanSettingsDiagnostics(t, plan.Diagnostics)
+				checkPlanSettingsValues(t, plan.PlannedState, resourceType, planned)
+				if requests != 0 {
+					t.Fatal("planning made an API request")
+				}
+				applied, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{
+					TypeName: typeName, PriorState: prior, Config: configValue,
+					PlannedState: plan.PlannedState, PlannedPrivate: plan.PlannedPrivate,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkPlanSettingsDiagnostics(t, applied.Diagnostics)
+				if requests != 1 {
+					t.Fatalf("got %d write requests, want 1", requests)
+				}
+				checkPlanSettingsValues(t, applied.NewState, resourceType, planned)
+				return applied.NewState
+			}
+
+			explicitOff := maps.Clone(tc.config)
+			maps.Copy(explicitOff, tc.disabled)
+			write(nil, explicitOff, tc.disabled, tc.disabled, tc.disabled)
+
+			// An older configuration works with an API response that omits the new fields.
+			off := write(nil, tc.config, tc.disabled, nil, nil)
+			config := maps.Clone(tc.config)
+			config["name"] = "Renamed"
+			off = write(off, config, tc.disabled, nil, nil)
+
+			maps.Copy(config, tc.enabled)
+			apiOn := maps.Clone(tc.enabled)
+			maps.Copy(apiOn, tc.apiEffective)
+			created := write(nil, config, tc.enabled, tc.enabled, apiOn)
+			checkPlanSettingsValues(t, created, resourceType, tc.effective)
+			on := write(off, config, tc.enabled, tc.enabled, apiOn)
+			config["name"] = "Renamed Again"
+			on = write(on, config, tc.enabled, nil, apiOn)
+			checkPlanSettingsValues(t, on, resourceType, tc.effective)
+
+			wantMethod = http.MethodGet
+			imported, err := server.ImportResourceState(ctx, &tfprotov6.ImportResourceStateRequest{TypeName: typeName, ID: tc.importID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPlanSettingsDiagnostics(t, imported.Diagnostics)
+			if len(imported.ImportedResources) != 1 {
+				t.Fatal("expected one imported resource")
+			}
+			refreshed, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{
+				TypeName: typeName, CurrentState: imported.ImportedResources[0].State,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPlanSettingsDiagnostics(t, refreshed.Diagnostics)
+			checkPlanSettingsValues(t, refreshed.NewState, resourceType, tc.enabled)
+			checkPlanSettingsValues(t, refreshed.NewState, resourceType, tc.effective)
+
+			data, err := server.ReadDataSource(ctx, &tfprotov6.ReadDataSourceRequest{TypeName: typeName, Config: planSettingsTestJSON(t, tc.lookup)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPlanSettingsDiagnostics(t, data.Diagnostics)
+			checkPlanSettingsValues(t, data.State, dataSourceType, tc.enabled)
+			checkPlanSettingsValues(t, data.State, dataSourceType, tc.effective)
+
+			// Removing configured opt-ins sends false values and clears the allowlist.
+			write(on, tc.config, tc.disabled, tc.disabled, tc.disabled)
+		})
+	}
+}
+
+type planSettingsTestProvider struct {
+	NomatronProvider
+	client *sdk.ClientWithResponses
+}
+
+func (p *planSettingsTestProvider) Configure(_ context.Context, _ provider.ConfigureRequest, resp *provider.ConfigureResponse) {
+	resp.ResourceData = p.client
+	resp.DataSourceData = p.client
+}
+
+func planSettingsTestJSON(t *testing.T, fields map[string]any) *tfprotov6.DynamicValue {
+	t.Helper()
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tfprotov6.DynamicValue{JSON: raw}
+}
+
+func planSettingsTestValues(t *testing.T, value *tfprotov6.DynamicValue, typ tftypes.Type) map[string]tftypes.Value {
+	t.Helper()
+	decoded, err := value.Unmarshal(typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]tftypes.Value
+	if err := decoded.As(&fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
+func checkPlanSettingsValues(t *testing.T, value *tfprotov6.DynamicValue, typ tftypes.Type, fields map[string]any) {
+	t.Helper()
+	got := planSettingsTestValues(t, value, typ)
+	want := planSettingsTestValues(t, planSettingsTestJSON(t, fields), typ)
+	for name := range fields {
+		if !got[name].Equal(want[name]) {
+			t.Errorf("%s is %s, want %s", name, got[name], want[name])
+		}
+	}
+}
+
+func checkPlanSettingsDiagnostics(t *testing.T, diags []*tfprotov6.Diagnostic) {
+	t.Helper()
+	for _, diag := range diags {
+		if diag.Severity == tfprotov6.DiagnosticSeverityError {
+			t.Fatalf("%s: %s", diag.Summary, diag.Detail)
+		}
 	}
 }
