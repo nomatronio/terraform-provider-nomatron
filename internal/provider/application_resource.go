@@ -13,8 +13,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/nomatronio/nomatron/pkg/api/sdk"
@@ -129,62 +131,6 @@ func optInPlanEnvironments(ctx context.Context, value types.Set, diags *diag.Dia
 		return nil, false
 	}
 	return slugs, true
-}
-
-// preserveOmittedBool keeps a value read from Nomatron when configuration omits the attribute.
-// A new resource, or state from an older provider, plans fallback and create does not send it.
-func preserveOmittedBool(fallback bool) planmodifier.Bool {
-	return preserveOmittedBoolModifier{fallback: fallback}
-}
-
-type preserveOmittedBoolModifier struct {
-	fallback bool
-}
-
-func (m preserveOmittedBoolModifier) Description(context.Context) string {
-	return "Preserves a stored value when the configuration omits the attribute."
-}
-
-func (m preserveOmittedBoolModifier) MarkdownDescription(context.Context) string {
-	return "Preserves a stored value when the configuration omits the attribute."
-}
-
-func (m preserveOmittedBoolModifier) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
-	if req.ConfigValue.IsUnknown() || !req.ConfigValue.IsNull() {
-		return
-	}
-	if !req.StateValue.IsNull() && !req.StateValue.IsUnknown() {
-		resp.PlanValue = req.StateValue
-		return
-	}
-	resp.PlanValue = types.BoolValue(m.fallback)
-}
-
-// preserveOmittedStringSet keeps an allowlist read from Nomatron when configuration omits it.
-// A new resource, or state from an older provider, plans an empty set and create does not send it.
-func preserveOmittedStringSet() planmodifier.Set {
-	return preserveOmittedStringSetModifier{}
-}
-
-type preserveOmittedStringSetModifier struct{}
-
-func (m preserveOmittedStringSetModifier) Description(context.Context) string {
-	return "Preserves a stored set when the configuration omits the attribute."
-}
-
-func (m preserveOmittedStringSetModifier) MarkdownDescription(context.Context) string {
-	return "Preserves a stored set when the configuration omits the attribute."
-}
-
-func (m preserveOmittedStringSetModifier) PlanModifySet(_ context.Context, req planmodifier.SetRequest, resp *planmodifier.SetResponse) {
-	if req.ConfigValue.IsUnknown() || !req.ConfigValue.IsNull() {
-		return
-	}
-	if !req.StateValue.IsNull() && !req.StateValue.IsUnknown() {
-		resp.PlanValue = req.StateValue
-		return
-	}
-	resp.PlanValue = types.SetValueMust(types.StringType, nil)
 }
 
 func changedPlanBool(plan, state types.Bool) *bool {
@@ -310,27 +256,21 @@ func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaReq
 			"comment_plans_enabled": schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Enable plans triggered by pull request comments. When omitted, Terraform keeps the value reported by Nomatron. A new resource plans false and does not send the setting. Setting an explicit value requires organization admin permissions.",
-				PlanModifiers: []planmodifier.Bool{
-					preserveOmittedBool(false),
-				},
+				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Enable plans triggered by pull request comments. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.",
 			},
 			"comment_plan_environments": schema.SetAttribute{
 				Optional:            true,
 				Computed:            true,
 				ElementType:         types.StringType,
-				MarkdownDescription: "Environment slugs allowed for comment-triggered plans. When omitted, Terraform keeps the allowlist reported by Nomatron. A new resource plans an empty set and does not send it. An explicit empty set clears the allowlist and requires organization admin permissions.",
-				PlanModifiers: []planmodifier.Set{
-					preserveOmittedStringSet(),
-				},
+				Default:             setdefault.StaticValue(types.SetValueMust(types.StringType, nil)),
+				MarkdownDescription: "Environment slugs allowed for comment-triggered plans. Defaults to an empty set, which clears the configured allowlist. Setting this on creation or changing it later requires organization admin permissions.",
 			},
 			"comment_plan_forks_enabled": schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Allow comment-triggered plans for pull requests from forks. When omitted, Terraform keeps the value reported by Nomatron. A new resource plans false and does not send the setting. Setting an explicit value requires organization admin permissions.",
-				PlanModifiers: []planmodifier.Bool{
-					preserveOmittedBool(false),
-				},
+				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Allow comment-triggered plans for pull requests from forks. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.",
 			},
 			"comment_plans_effective": schema.BoolAttribute{
 				Computed:            true,

@@ -40,7 +40,7 @@ resource "nomatron_environment" "example" {
 
 ### Optional
 
-- `fork_plans_allowed` (Boolean) Allow plans from forked pull requests in this environment. When omitted, Terraform keeps the value reported by Nomatron. A new resource plans false and does not send the setting. Setting an explicit value requires organization admin permissions.
+- `fork_plans_allowed` (Boolean) Allow plans from forked pull requests in this environment. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.
 - `slug` (String) Stable environment slug. If omitted, the server generates one.
 
 ### Read-Only

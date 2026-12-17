@@ -566,15 +566,8 @@ func TestCommentPlanSettingsLifecycle(t *testing.T) {
 			checkPlanSettingsValues(t, data.State, dataSourceType, tc.enabled)
 			checkPlanSettingsValues(t, data.State, dataSourceType, tc.effective)
 
-			// A refresh can show settings enabled outside this configuration.
-			// Omitting them keeps those values and does not send a disable.
-			preserved := write(refreshed.NewState, tc.config, tc.enabled, nil, apiOn)
-			checkPlanSettingsValues(t, preserved, resourceType, tc.effective)
-
-			// An explicit false and an empty allowlist still turn the settings off.
-			turnedOff := maps.Clone(tc.config)
-			maps.Copy(turnedOff, tc.disabled)
-			write(preserved, turnedOff, tc.disabled, tc.disabled, tc.disabled)
+			// Removing configured opt-ins sends false values and clears the allowlist.
+			write(on, tc.config, tc.disabled, tc.disabled, tc.disabled)
 		})
 	}
 }
