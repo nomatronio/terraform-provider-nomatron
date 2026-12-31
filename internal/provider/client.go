@@ -51,6 +51,13 @@ func buildHTTPClient(data NomatronProviderModel) (*http.Client, error) {
 	}
 
 	return &http.Client{
+		// Never replay a credential-bearing write at a redirect destination.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if via[0].Method != http.MethodGet || len(via) >= 10 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
 		Timeout:   30 * time.Second,
 		Transport: transport,
 	}, nil

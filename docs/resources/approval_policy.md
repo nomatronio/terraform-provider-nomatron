@@ -3,12 +3,12 @@
 page_title: "nomatron_approval_policy Resource - nomatron"
 subcategory: ""
 description: |-
-  Nomatron application approval policy resource.
+  Manage an application approval policy. Updates preserve omitted comment settings on existing rules. To disable a comment requirement, set require_comment to false and remove the pattern and hint.
 ---
 
 # nomatron_approval_policy (Resource)
 
-Nomatron application approval policy resource.
+Manage an application approval policy. Updates preserve omitted comment settings on existing rules. To disable a comment requirement, set require_comment to false and remove the pattern and hint.
 
 ## Example Usage
 
@@ -19,6 +19,9 @@ resource "nomatron_approval_policy" "example" {
 
   default_rule = {
     required_approvals = 1
+    require_comment    = true
+    comment_pattern    = "^Approved"
+    comment_hint       = "Start your explanation with Approved."
     users              = ["alice"]
     groups             = []
   }
@@ -27,6 +30,9 @@ resource "nomatron_approval_policy" "example" {
     {
       environment_id     = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
       required_approvals = 2
+      require_comment    = true
+      comment_pattern    = "^Change [0-9]+"
+      comment_hint       = "Start with Change and the change number."
       users              = ["alice", "bob"]
       groups             = ["bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"]
     }
@@ -61,7 +67,10 @@ Required:
 
 Optional:
 
+- `comment_hint` (String) Guidance shown to approvers, up to 200 characters without control characters.
+- `comment_pattern` (String) RE2 expression of 1 to 256 characters. Requires require_comment to be true.
 - `groups` (List of String) Group IDs that can approve.
+- `require_comment` (Boolean) Require a comment from each approver.
 - `users` (List of String) Usernames that can approve.
 
 
@@ -75,5 +84,8 @@ Required:
 
 Optional:
 
+- `comment_hint` (String) Guidance shown to approvers, up to 200 characters without control characters.
+- `comment_pattern` (String) RE2 expression of 1 to 256 characters. Requires require_comment to be true.
 - `groups` (List of String) Group IDs that can approve.
+- `require_comment` (Boolean) Require a comment from each approver.
 - `users` (List of String) Usernames that can approve.

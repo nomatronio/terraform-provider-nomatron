@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -176,17 +175,5 @@ func TestStateFromGitHubConnection_PreservesBaseFields(t *testing.T) {
 	}
 	if state.ClientID.ValueString() != "Iv1.1234567890abcdef" {
 		t.Fatalf("unexpected client_id: %q", state.ClientID.ValueString())
-	}
-}
-
-func TestGitHubIntegrationNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &gitHubIntegrationNotFoundError{name: "primary"}
-	if !isGitHubIntegrationNotFound(err) {
-		t.Fatal("expected gitHubIntegrationNotFoundError to be recognized")
-	}
-	if isGitHubIntegrationNotFound(errors.New("other")) {
-		t.Fatal("expected non-integration error to be ignored")
 	}
 }

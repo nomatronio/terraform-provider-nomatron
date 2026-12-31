@@ -52,6 +52,11 @@ func TestNomatronProvider_Schema(t *testing.T) {
 
 	assertStringAttribute(t, attrs, "address", true, false)
 	assertStringAttribute(t, attrs, "token", true, false)
+	for _, key := range []string{"token", "tls_key"} {
+		if !attrs[key].IsSensitive() {
+			t.Fatalf("%s should be sensitive", key)
+		}
+	}
 	assertStringAttribute(t, attrs, "tls_cert", false, true)
 	assertStringAttribute(t, attrs, "tls_key", false, true)
 	assertStringAttribute(t, attrs, "tls_ca_cert", false, true)
@@ -64,8 +69,8 @@ func TestNomatronProvider_Resources(t *testing.T) {
 
 	resources := p.Resources(context.Background())
 
-	if len(resources) != 20 {
-		t.Fatalf("expected 20 resources, got %d", len(resources))
+	if len(resources) != 22 {
+		t.Fatalf("expected 22 resources, got %d", len(resources))
 	}
 
 	agentResource := resources[0]()
@@ -256,8 +261,8 @@ func TestNomatronProvider_DataSources(t *testing.T) {
 
 	dataSources := p.DataSources(context.Background())
 
-	if len(dataSources) != 18 {
-		t.Fatalf("expected 18 data sources, got %d", len(dataSources))
+	if len(dataSources) != 20 {
+		t.Fatalf("expected 20 data sources, got %d", len(dataSources))
 	}
 
 	agentDS := dataSources[0]()
@@ -798,5 +803,17 @@ func newTestTLSMaterial(t *testing.T) testTLSMaterial {
 		caCertPEM:     string(caCertPEM),
 		clientCertPEM: string(clientCertPEM),
 		clientKeyPEM:  string(clientKeyPEM),
+	}
+}
+
+func TestWriteRedirectDoesNotReplayCredentials(t *testing.T) {
+	client, err := buildHTTPClient(NomatronProviderModel{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
+		if err := client.CheckRedirect(&http.Request{}, []*http.Request{{Method: method}}); err != http.ErrUseLastResponse {
+			t.Errorf("unexpected redirect policy for %s", method)
+		}
 	}
 }

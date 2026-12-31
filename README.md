@@ -52,10 +52,18 @@ resource "nomatron_connectivity_agent" "runner" {
 }
 ```
 
+## Upgrading applications
+
+Set `vcs_connection_id` to the UUID of a connection in the application organization or a global connection. Existing GitHub App integrations keep their UUID. Replace references to `vcs_github_id` in configuration before running a normal plan. Terraform refreshes the application to read the connection ID.
+
+For GitLab or generic Git, pass `nomatron_vcs_connection.example.id` to the application. Supply credentials through sensitive ephemeral variables and increment `credentials_version` when rotating them. The provider cannot detect changes to write-only values.
+
 ## Supported Resources
 
 - `nomatron_connectivity_agent`
 - `nomatron_application`
+- `nomatron_vcs_connection`
+- `nomatron_environment_freeze_window`
 - `nomatron_environment`
 - `nomatron_github_app_integration`
 - `nomatron_group`
@@ -79,6 +87,8 @@ Examples live under [examples/resources](examples/resources).
 
 - `nomatron_connectivity_agent`
 - `nomatron_application`
+- `nomatron_vcs_connection`
+- `nomatron_environment_freeze_window`
 - `nomatron_environment`
 - `nomatron_github_app_integration`
 - `nomatron_group`
@@ -156,6 +166,8 @@ Common patterns:
 
 - Scoped imports:
   - `nomatron_application`: `org_name/app_slug`
+  - `nomatron_vcs_connection` accepts `org_name/UUID` or a global connection UUID
+  - `nomatron_environment_freeze_window` accepts `org_name/app_slug/environment_slug/UUID`
   - `nomatron_job`: `org_name/app_slug/job_slug`
   - `nomatron_approval_policy`: `org_name/app_slug`
   - `nomatron_environment`: `org_name/app_slug/environment_slug`
@@ -201,3 +213,7 @@ GOCACHE="$PWD/.gocache" \
 GOMODCACHE="$PWD/.gomodcache" \
 go test ./internal/provider/...
 ```
+
+Run the Terraform lifecycle tests against local HTTP fixtures with `TF_ACC=1 go test ./internal/provider -run '^TestAcc(VCSConnection|EnvironmentFreezeWindow)$' -count=1`.
+
+The opt-in `TestAccLive` tests create and remove resources. Use a disposable Nomatron instance with `TF_ACC=1`, `TF_VAR_nomatron_address`, `TF_VAR_nomatron_token` and `TF_VAR_nomatron_org`. The connection test also needs `TF_VAR_git_token`. The freeze test needs `TF_VAR_nomatron_app` and `TF_VAR_nomatron_environment` for a dedicated test environment.

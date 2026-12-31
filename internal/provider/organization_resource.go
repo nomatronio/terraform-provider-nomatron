@@ -207,33 +207,18 @@ func (r *OrganizationResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 
-	rsp, err := r.client.GetOrganizationWithResponse(ctx, state.Name.ValueString())
+	rsp, err := r.client.GetOrganization(ctx, state.Name.ValueString())
+	data, err := readAPIData[sdk.Organization](fmt.Sprintf("organization %q", state.Name.ValueString()), rsp, err)
 	if err != nil {
+		if isAPINotFound(err) {
+			resp.State.RemoveResource(ctx)
+			return
+		}
 		resp.Diagnostics.AddError("Failed To Read Organization", err.Error())
 		return
 	}
 
-	if rsp.JSON404 != nil {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON200 == nil {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200 response when reading organization %q, got %s.", state.Name.ValueString(), rsp.Status()),
-		)
-		return
-	}
-
-	newState, diags := stateFromOrganization(state, rsp.JSON200.Data)
+	newState, diags := stateFromOrganization(state, data)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -301,8 +286,14 @@ func (r *OrganizationResource) Update(ctx context.Context, req resource.UpdateRe
 		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
 		return
 	}
-	if rsp.JSON404 != nil {
-		resp.State.RemoveResource(ctx)
+	if rsp.StatusCode() == http.StatusNotFound {
+		target := fmt.Sprintf("organization %q", state.Name.ValueString())
+		err := checkAPIResponse(target, rsp.HTTPResponse, rsp.Body)
+		if isAPINotFound(err) {
+			resp.State.RemoveResource(ctx)
+		} else {
+			resp.Diagnostics.AddError("Failed To Update Organization", err.Error())
+		}
 		return
 	}
 	if rsp.JSON200 == nil {
@@ -338,29 +329,9 @@ func (r *OrganizationResource) Delete(ctx context.Context, req resource.DeleteRe
 		return
 	}
 
-	rsp, err := r.client.DeleteOrganizationWithResponse(ctx, state.Name.ValueString())
-	if err != nil {
+	rsp, err := r.client.DeleteOrganization(ctx, state.Name.ValueString())
+	if err := deleteAPIResource(fmt.Sprintf("organization %q", state.Name.ValueString()), rsp, err, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Organization", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK && rsp.StatusCode() != http.StatusNoContent {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting organization %q, got %s.", state.Name.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 

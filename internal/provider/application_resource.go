@@ -8,20 +8,28 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/nomatronio/nomatron/pkg/api/sdk"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 var _ resource.Resource = &ApplicationResource{}
 var _ resource.ResourceWithImportState = &ApplicationResource{}
+var _ resource.ResourceWithUpgradeState = &ApplicationResource{}
 
 type ApplicationResource struct {
 	client *sdk.ClientWithResponses
@@ -32,6 +40,7 @@ func NewApplicationResource() resource.Resource {
 }
 
 type ApplicationResourceModel struct {
+	applicationPlanModel
 	OrgName                  types.String `tfsdk:"org_name"`
 	ID                       types.String `tfsdk:"id"`
 	Slug                     types.String `tfsdk:"slug"`
@@ -44,11 +53,103 @@ type ApplicationResourceModel struct {
 	TriggerMode              types.String `tfsdk:"trigger_mode"`
 	TagPatternType           types.String `tfsdk:"tag_pattern_type"`
 	TagPattern               types.String `tfsdk:"tag_pattern"`
-	VcsGitHubID              types.String `tfsdk:"vcs_github_id"`
+	VCSConnectionID          types.String `tfsdk:"vcs_connection_id"`
 	SkipRepoAccessValidation types.Bool   `tfsdk:"skip_repo_access_validation"`
 	CreatedAt                types.String `tfsdk:"created_at"`
 	UpdatedAt                types.String `tfsdk:"updated_at"`
 	UpdatedBy                types.String `tfsdk:"updated_by"`
+}
+
+type applicationPlanModel struct {
+	CommentPlansEnabled              types.Bool `tfsdk:"comment_plans_enabled"`
+	CommentPlanEnvironments          types.Set  `tfsdk:"comment_plan_environments"`
+	CommentPlanForksEnabled          types.Bool `tfsdk:"comment_plan_forks_enabled"`
+	CommentPlansEffective            types.Bool `tfsdk:"comment_plans_effective"`
+	CommentPlanEnvironmentsEffective types.Bool `tfsdk:"comment_plan_environments_effective"`
+	CommentPlanForksEffective        types.Bool `tfsdk:"comment_plan_forks_effective"`
+}
+
+func applicationPlanFromApp(app sdk.App) applicationPlanModel {
+	var environments []attr.Value
+	if app.CommentPlanEnvironments != nil {
+		environments = make([]attr.Value, 0, len(*app.CommentPlanEnvironments))
+		for _, slug := range *app.CommentPlanEnvironments {
+			environments = append(environments, types.StringValue(slug))
+		}
+	}
+	result := applicationPlanModel{
+		CommentPlansEnabled:     types.BoolValue(app.CommentPlansEnabled != nil && *app.CommentPlansEnabled),
+		CommentPlanEnvironments: types.SetValueMust(types.StringType, environments),
+		CommentPlanForksEnabled: types.BoolValue(app.CommentPlanForksEnabled != nil && *app.CommentPlanForksEnabled),
+	}
+	if app.CommentPlanEffective != nil {
+		result.CommentPlansEffective = types.BoolValue(app.CommentPlanEffective.Enabled)
+		result.CommentPlanEnvironmentsEffective = types.BoolValue(app.CommentPlanEffective.Environments)
+		result.CommentPlanForksEffective = types.BoolValue(app.CommentPlanEffective.ForksEnabled)
+	}
+	return result
+}
+
+func applyApplicationPlanCreate(ctx context.Context, config applicationPlanModel, body *sdk.CreateAppJSONRequestBody, diags *diag.Diagnostics) {
+	body.CommentPlansEnabled = optInPlanBool(config.CommentPlansEnabled)
+	body.CommentPlanForksEnabled = optInPlanBool(config.CommentPlanForksEnabled)
+	if slugs, ok := optInPlanEnvironments(ctx, config.CommentPlanEnvironments, diags); ok {
+		body.CommentPlanEnvironments = &slugs
+	}
+}
+
+func applyApplicationPlanUpdate(ctx context.Context, plan, state applicationPlanModel, body *sdk.UpdateAppJSONRequestBody, diags *diag.Diagnostics) {
+	body.CommentPlansEnabled = changedPlanBool(plan.CommentPlansEnabled, state.CommentPlansEnabled)
+	body.CommentPlanForksEnabled = changedPlanBool(plan.CommentPlanForksEnabled, state.CommentPlanForksEnabled)
+	environments := plan.CommentPlanEnvironments
+	priorEnvironments := state.CommentPlanEnvironments
+	if priorEnvironments.IsNull() {
+		priorEnvironments = types.SetValueMust(types.StringType, nil)
+	}
+	if environments.IsNull() || environments.IsUnknown() || environments.Equal(priorEnvironments) {
+		return
+	}
+	slugs := make([]string, 0, len(environments.Elements()))
+	diags.Append(environments.ElementsAs(ctx, &slugs, false)...)
+	if diags.HasError() {
+		return
+	}
+	body.CommentPlanEnvironments = &slugs
+}
+
+// optInPlanBool reports a setting only when configuration turns it on.
+// Omitted and false values stay unset so create does not require organization admin.
+func optInPlanBool(value types.Bool) *bool {
+	if value.IsNull() || value.IsUnknown() || !value.ValueBool() {
+		return nil
+	}
+	return value.ValueBoolPointer()
+}
+
+func optInPlanEnvironments(ctx context.Context, value types.Set, diags *diag.Diagnostics) ([]string, bool) {
+	if value.IsNull() || value.IsUnknown() || len(value.Elements()) == 0 {
+		return nil, false
+	}
+	slugs := make([]string, 0, len(value.Elements()))
+	diags.Append(value.ElementsAs(ctx, &slugs, false)...)
+	if diags.HasError() || len(slugs) == 0 {
+		return nil, false
+	}
+	return slugs, true
+}
+
+func changedPlanBool(plan, state types.Bool) *bool {
+	if plan.IsNull() || plan.IsUnknown() {
+		return nil
+	}
+	// State from an older provider leaves the attribute null. False is already the server default.
+	if state.IsNull() || state.IsUnknown() {
+		return optInPlanBool(plan)
+	}
+	if plan.ValueBool() == state.ValueBool() {
+		return nil
+	}
+	return plan.ValueBoolPointer()
 }
 
 func (r *ApplicationResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -57,6 +158,7 @@ func (r *ApplicationResource) Metadata(ctx context.Context, req resource.Metadat
 
 func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		Version:             1,
 		MarkdownDescription: "Nomatron application resource.",
 		Attributes: map[string]schema.Attribute{
 			"org_name": schema.StringAttribute{
@@ -94,22 +196,13 @@ func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaReq
 				Required:            true,
 				MarkdownDescription: "Nomad cluster ID backing the application.",
 			},
-			"repo_url": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Source repository URL.",
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
-			},
+			"repo_url": schema.StringAttribute{Required: true, MarkdownDescription: "HTTPS or SSH clone URL matching the connection host."},
 			"git_provider": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Git provider for the repository, such as `github`.",
-				PlanModifiers: []planmodifier.String{
-					lowerCaseString(),
-					stringplanmodifier.RequiresReplace(),
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Validators:          []validator.String{stringvalidator.OneOfCaseInsensitive("github", "gitlab", "git")},
+				MarkdownDescription: "Optional provider assertion on create. The VCS connection determines the provider (github, gitlab or git).",
+				PlanModifiers:       []planmodifier.String{lowerCaseString()},
 			},
 			"ref": schema.StringAttribute{
 				Optional:            true,
@@ -143,12 +236,8 @@ func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaReq
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
-			"vcs_github_id": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "Optional GitHub App integration ID for repository sync.",
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
+			"vcs_connection_id": schema.StringAttribute{
+				Required: true, MarkdownDescription: "UUID of the organization or global VCS connection. Existing GitHub integrations use their integration UUID.",
 			},
 			"skip_repo_access_validation": schema.BoolAttribute{
 				Optional:            true,
@@ -156,6 +245,37 @@ func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaReq
 				PlanModifiers: []planmodifier.Bool{
 					boolplanmodifier.RequiresReplace(),
 				},
+			},
+			"comment_plans_enabled": schema.BoolAttribute{
+				Optional:            true,
+				Computed:            true,
+				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Enable plans triggered by pull request comments. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.",
+			},
+			"comment_plan_environments": schema.SetAttribute{
+				Optional:            true,
+				Computed:            true,
+				ElementType:         types.StringType,
+				Default:             setdefault.StaticValue(types.SetValueMust(types.StringType, nil)),
+				MarkdownDescription: "Environment slugs allowed for comment-triggered plans. Defaults to an empty set, which clears the configured allowlist. Setting this on creation or changing it later requires organization admin permissions.",
+			},
+			"comment_plan_forks_enabled": schema.BoolAttribute{
+				Optional:            true,
+				Computed:            true,
+				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Allow comment-triggered plans for pull requests from forks. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.",
+			},
+			"comment_plans_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether comment-triggered plans are in effect, as reported by Nomatron.",
+			},
+			"comment_plan_environments_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether the comment plan environment allowlist is in effect, as reported by Nomatron.",
+			},
+			"comment_plan_forks_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether comment-triggered plans from forks are in effect, as reported by Nomatron.",
 			},
 			"created_at": schema.StringAttribute{
 				Computed:            true,
@@ -200,9 +320,10 @@ func (r *ApplicationResource) Configure(ctx context.Context, req resource.Config
 }
 
 func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan ApplicationResourceModel
+	var plan, config ApplicationResourceModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -247,15 +368,17 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 		slug := plan.Slug.ValueString()
 		body.Slug = &slug
 	}
-	if !plan.VcsGitHubID.IsNull() && !plan.VcsGitHubID.IsUnknown() && plan.VcsGitHubID.ValueString() != "" {
-		vcsGitHubID, parseErr := parseAgentID(plan.VcsGitHubID.ValueString())
-		if parseErr != nil {
-			resp.Diagnostics.AddError("Invalid GitHub Integration ID", parseErr.Error())
-			return
-		}
-		body.VcsGithubId = &vcsGitHubID
+	body.VcsConnectionId, err = parseApplicationID(plan.VCSConnectionID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid VCS Connection ID", err.Error())
+		return
 	}
 
+	// Use configuration presence so server defaults do not require admin permissions.
+	applyApplicationPlanCreate(ctx, config.applicationPlanModel, &body, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	params := createApplicationParams(plan)
 	rsp, err := r.client.CreateAppWithResponse(ctx, plan.OrgName.ValueString(), params, body)
 	if err != nil {
@@ -317,7 +440,7 @@ func (r *ApplicationResource) Read(ctx context.Context, req resource.ReadRequest
 
 	app, err := readApplication(ctx, r.client, state.OrgName.ValueString(), state.Slug.ValueString())
 	if err != nil {
-		if isApplicationNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -348,6 +471,21 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 
 	body := sdk.UpdateAppJSONRequestBody{}
+	if stringValueChanged(plan.VCSConnectionID, state.VCSConnectionID) {
+		id, err := parseApplicationID(plan.VCSConnectionID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid VCS Connection ID", err.Error())
+			return
+		}
+		body.VcsConnectionId = &id
+	}
+	if stringValueChanged(plan.RepoURL, state.RepoURL) {
+		body.RepoUrl = plan.RepoURL.ValueStringPointer()
+	}
+	if !plan.GitProvider.IsUnknown() && stringValueChanged(plan.GitProvider, state.GitProvider) && body.VcsConnectionId == nil {
+		resp.Diagnostics.AddError("Connection determines Git provider", "Select a matching vcs_connection_id when changing git_provider.")
+		return
+	}
 
 	if stringValueChanged(plan.Name, state.Name) {
 		name := plan.Name.ValueString()
@@ -374,6 +512,10 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 		body.ClusterId = &clusterID
 	}
 
+	applyApplicationPlanUpdate(ctx, plan.applicationPlanModel, state.applicationPlanModel, &body, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	rsp, err := r.client.UpdateAppWithResponse(ctx, state.OrgName.ValueString(), state.Slug.ValueString(), body)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed To Update Application", err.Error())
@@ -392,8 +534,14 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
 		return
 	}
-	if rsp.JSON404 != nil {
-		resp.State.RemoveResource(ctx)
+	if rsp.StatusCode() == http.StatusNotFound {
+		target := fmt.Sprintf("application %q in organization %q", state.Slug.ValueString(), state.OrgName.ValueString())
+		err := checkAPIResponse(target, rsp.HTTPResponse, rsp.Body)
+		if isAPINotFound(err) {
+			resp.State.RemoveResource(ctx)
+		} else {
+			resp.Diagnostics.AddError("Failed To Update Application", err.Error())
+		}
 		return
 	}
 	if rsp.JSON500 != nil {
@@ -428,33 +576,9 @@ func (r *ApplicationResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 
-	rsp, err := r.client.DeleteAppWithResponse(ctx, state.OrgName.ValueString(), state.Slug.ValueString(), nil)
-	if err != nil {
+	rsp, err := r.client.DeleteApp(ctx, state.OrgName.ValueString(), state.Slug.ValueString(), nil)
+	if err := deleteAPIResource(fmt.Sprintf("application %q in organization %q", state.Slug.ValueString(), state.OrgName.ValueString()), rsp, err, http.StatusOK, http.StatusNoContent); err != nil {
 		resp.Diagnostics.AddError("Failed To Delete Application", err.Error())
-		return
-	}
-
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Delete Application", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200/204 response when deleting application %q in org %q, got %s.", state.Slug.ValueString(), state.OrgName.ValueString(), rsp.Status()),
-		)
-		return
 	}
 }
 
@@ -469,20 +593,6 @@ func (r *ApplicationResource) ImportState(ctx context.Context, req resource.Impo
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("slug"), slug)...)
 }
 
-type applicationNotFoundError struct {
-	orgName string
-	slug    string
-}
-
-func (e *applicationNotFoundError) Error() string {
-	return fmt.Sprintf("application %q in org %q not found", e.slug, e.orgName)
-}
-
-func isApplicationNotFound(err error) bool {
-	_, ok := err.(*applicationNotFoundError)
-	return ok
-}
-
 func parseApplicationImportID(raw string) (orgName, slug string, err error) {
 	parts := strings.SplitN(raw, "/", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -492,19 +602,8 @@ func parseApplicationImportID(raw string) (orgName, slug string, err error) {
 }
 
 func readApplication(ctx context.Context, client *sdk.ClientWithResponses, orgName, slug string) (sdk.App, error) {
-	rsp, err := client.GetAppWithResponse(ctx, orgName, slug)
-	if err != nil {
-		return sdk.App{}, err
-	}
-
-	if rsp.JSON404 != nil {
-		return sdk.App{}, &applicationNotFoundError{orgName: orgName, slug: slug}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.App{}, fmt.Errorf("expected 200 response when reading application %q in org %q, got %s", slug, orgName, rsp.Status())
-	}
-
-	return rsp.JSON200.Data, nil
+	rsp, err := client.GetApp(ctx, orgName, slug)
+	return readAPIData[sdk.App](fmt.Sprintf("application %q in organization %q", slug, orgName), rsp, err)
 }
 
 func stateFromApplication(base ApplicationResourceModel, app sdk.App) ApplicationResourceModel {
@@ -545,12 +644,9 @@ func stateFromApplication(base ApplicationResourceModel, app sdk.App) Applicatio
 		tagPattern = types.StringValue(*app.TagPattern)
 	}
 
-	vcsGitHubID := base.VcsGitHubID
-	if vcsGitHubID.IsUnknown() {
-		vcsGitHubID = types.StringNull()
-	}
-	if app.VcsGithubId != nil {
-		vcsGitHubID = types.StringValue(app.VcsGithubId.String())
+	vcsConnectionID := types.StringNull()
+	if app.VcsConnectionId != nil {
+		vcsConnectionID = types.StringValue(app.VcsConnectionId.String())
 	}
 
 	createdAt := types.StringNull()
@@ -595,6 +691,7 @@ func stateFromApplication(base ApplicationResourceModel, app sdk.App) Applicatio
 	}
 
 	return ApplicationResourceModel{
+		applicationPlanModel:     applicationPlanFromApp(app),
 		OrgName:                  base.OrgName,
 		ID:                       types.StringValue(app.Id.String()),
 		Slug:                     types.StringValue(app.Slug),
@@ -607,7 +704,7 @@ func stateFromApplication(base ApplicationResourceModel, app sdk.App) Applicatio
 		TriggerMode:              triggerMode,
 		TagPatternType:           tagPatternType,
 		TagPattern:               tagPattern,
-		VcsGitHubID:              vcsGitHubID,
+		VCSConnectionID:          vcsConnectionID,
 		SkipRepoAccessValidation: base.SkipRepoAccessValidation,
 		CreatedAt:                createdAt,
 		UpdatedAt:                updatedAt,
@@ -667,4 +764,19 @@ func applyApplicationTriggerUpdate(plan, state ApplicationResourceModel, body *s
 
 func parseApplicationID(raw string) (openapi_types.UUID, error) {
 	return parseAgentID(raw)
+}
+
+// Decode version zero against the current schema, dropping the retired GitHub
+// attribute. Refresh resolves the connection from the application itself.
+func (r *ApplicationResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{0: {StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+		value, err := req.RawState.UnmarshalWithOpts(resp.State.Schema.Type().TerraformType(ctx), tfprotov6.UnmarshalOpts{
+			ValueFromJSONOpts: tftypes.ValueFromJSONOpts{IgnoreUndefinedAttributes: true},
+		})
+		if err != nil {
+			resp.Diagnostics.AddError("Could not upgrade application state", err.Error())
+			return
+		}
+		resp.State.Raw = value
+	}}}
 }

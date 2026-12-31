@@ -170,7 +170,7 @@ func (r *OrganizationMemberResource) Read(ctx context.Context, req resource.Read
 
 	member, err := readOrganizationMember(ctx, r.client, orgName, username)
 	if err != nil {
-		if isOrganizationMemberNotFound(err) {
+		if isAPINotFound(err) || isCompleteListMiss(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -211,33 +211,9 @@ func (r *OrganizationMemberResource) Delete(ctx context.Context, req resource.De
 		return
 	}
 
-	rsp, err := r.client.RemoveOrganizationMemberWithResponse(ctx, orgName, username)
-	if err != nil {
-		resp.Diagnostics.AddError("Failed To Remove Organization Member", err.Error())
-		return
-	}
-
-	if rsp.JSON401 != nil {
-		resp.Diagnostics.AddError("Unauthorized", formatAPIError(rsp.JSON401))
-		return
-	}
-	if rsp.JSON403 != nil {
-		resp.Diagnostics.AddError("Forbidden", formatAPIError(rsp.JSON403))
-		return
-	}
-	if rsp.JSON404 != nil {
-		return
-	}
-	if rsp.JSON500 != nil {
-		resp.Diagnostics.AddError("Failed To Remove Organization Member", formatAPIError(rsp.JSON500))
-		return
-	}
-	if rsp.StatusCode() != http.StatusOK {
-		resp.Diagnostics.AddError(
-			"Unexpected API Response",
-			fmt.Sprintf("Expected 200 response when removing member %q from organization %q, got %s.", username, orgName, rsp.Status()),
-		)
-		return
+	rsp, err := r.client.RemoveOrganizationMember(ctx, orgName, username)
+	if err := deleteAPIResource(fmt.Sprintf("member %q in organization %q", username, orgName), rsp, err, http.StatusOK); err != nil {
+		resp.Diagnostics.AddError("Failed To Delete Organization Member", err.Error())
 	}
 }
 
@@ -253,39 +229,95 @@ func (r *OrganizationMemberResource) ImportState(ctx context.Context, req resour
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("username"), username)...)
 }
 
-type organizationMemberNotFoundError struct {
-	orgName  string
-	username string
-}
+const maxOrganizationMemberPages = 1000
 
-func (e *organizationMemberNotFoundError) Error() string {
-	return fmt.Sprintf("organization member %q in %q not found", e.username, e.orgName)
-}
-
-func isOrganizationMemberNotFound(err error) bool {
-	_, ok := err.(*organizationMemberNotFoundError)
-	return ok
+type organizationMemberListPage struct {
+	Items      *[]sdk.OrganizationMember `json:"items"`
+	Pagination *sdk.Pagination           `json:"pagination"`
 }
 
 func readOrganizationMember(ctx context.Context, client *sdk.ClientWithResponses, orgName, username string) (sdk.OrganizationMember, error) {
-	rsp, err := client.ListOrganizationMembersWithResponse(ctx, orgName, nil)
+	target := fmt.Sprintf("member %q in organization %q", username, orgName)
+	members, err := listOrganizationMembers(ctx, client, orgName, target)
 	if err != nil {
 		return sdk.OrganizationMember{}, err
 	}
 
-	if rsp.JSON404 != nil {
-		return sdk.OrganizationMember{}, &organizationMemberNotFoundError{orgName: orgName, username: username}
-	}
-	if rsp.JSON200 == nil {
-		return sdk.OrganizationMember{}, fmt.Errorf("expected 200 response when listing members for organization %q, got %s", orgName, rsp.Status())
-	}
-
-	member, err := findOrganizationMemberByUsername(rsp.JSON200.Data.Items, username)
+	member, err := findOrganizationMemberByUsername(members, username)
 	if err != nil {
-		return sdk.OrganizationMember{}, &organizationMemberNotFoundError{orgName: orgName, username: username}
+		return sdk.OrganizationMember{}, fmt.Errorf("%s: HTTP 200: member not found in the organization member list: %w", target, errCompleteListMiss)
 	}
-
 	return member, nil
+}
+
+func listOrganizationMembers(ctx context.Context, client *sdk.ClientWithResponses, orgName, target string) ([]sdk.OrganizationMember, error) {
+	var (
+		all             []sdk.OrganizationMember
+		requestedOffset int
+		requestedLimit  *int
+	)
+	for pageIndex := 0; pageIndex < maxOrganizationMemberPages; pageIndex++ {
+		var params *sdk.ListOrganizationMembersParams
+		if requestedLimit != nil || requestedOffset != 0 {
+			offset := requestedOffset
+			params = &sdk.ListOrganizationMembersParams{Limit: requestedLimit, Offset: &offset}
+		}
+
+		rsp, err := client.ListOrganizationMembers(ctx, orgName, params)
+		page, err := readAPIData[organizationMemberListPage](target, rsp, err)
+		if err != nil {
+			if pageIndex == 0 {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%s: HTTP 200: incomplete organization member list: %s", target, err.Error())
+		}
+		if page.Items == nil {
+			return nil, fmt.Errorf("%s: HTTP 200: incomplete organization member list", target)
+		}
+
+		done, nextLimit, err := organizationMemberPageDone(page.Pagination, *page.Items, requestedOffset, requestedLimit)
+		if err != nil {
+			return nil, fmt.Errorf("%s: HTTP 200: incomplete organization member list: %s", target, err.Error())
+		}
+		all = append(all, (*page.Items)...)
+		if done {
+			return all, nil
+		}
+
+		limit := nextLimit
+		requestedLimit = &limit
+		requestedOffset += len(*page.Items)
+	}
+	return nil, fmt.Errorf("%s: HTTP 200: incomplete organization member list", target)
+}
+
+func organizationMemberPageDone(page *sdk.Pagination, items []sdk.OrganizationMember, requestedOffset int, requestedLimit *int) (bool, int, error) {
+	if page == nil {
+		return true, 0, nil
+	}
+	if page.Limit < 0 || page.Offset < 0 || page.Total < 0 || page.Offset != requestedOffset {
+		return false, 0, fmt.Errorf("pagination does not match the requested page")
+	}
+	if requestedLimit != nil && page.Limit != *requestedLimit {
+		return false, 0, fmt.Errorf("pagination limit changed")
+	}
+	if page.Limit > 0 && len(items) > page.Limit {
+		return false, 0, fmt.Errorf("page is larger than its limit")
+	}
+	if page.Offset > page.Total {
+		return false, 0, fmt.Errorf("page is outside the member total")
+	}
+	remaining := page.Total - page.Offset
+	if len(items) > remaining {
+		return false, 0, fmt.Errorf("page is outside the member total")
+	}
+	if len(items) == remaining {
+		return true, 0, nil
+	}
+	if page.Limit <= 0 || len(items) != page.Limit {
+		return false, 0, fmt.Errorf("member list ended before the reported total")
+	}
+	return false, page.Limit, nil
 }
 
 func findOrganizationMemberByUsername(items []sdk.OrganizationMember, username string) (sdk.OrganizationMember, error) {

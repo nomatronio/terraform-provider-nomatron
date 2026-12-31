@@ -21,6 +21,8 @@ resource "nomatron_environment" "example" {
   cluster_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   namespace  = "payments-prod"
   priority   = 100
+
+  fork_plans_allowed = false
 }
 ```
 
@@ -38,10 +40,12 @@ resource "nomatron_environment" "example" {
 
 ### Optional
 
+- `fork_plans_allowed` (Boolean) Allow plans from forked pull requests in this environment. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.
 - `slug` (String) Stable environment slug. If omitted, the server generates one.
 
 ### Read-Only
 
 - `created_at` (String) Timestamp when the environment was created.
+- `fork_plans_effective` (Boolean) Whether fork plans are allowed in this environment under the effective Nomatron policy.
 - `id` (String) Environment ID.
 - `updated_at` (String) Timestamp when the environment was last updated.

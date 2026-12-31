@@ -6,6 +6,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	dschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/nomatronio/nomatron/pkg/api/sdk"
 )
@@ -72,7 +73,8 @@ func (d *JobApprovalPolicyDataSource) Schema(ctx context.Context, req datasource
 func (d *JobApprovalPolicyDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var data JobApprovalPolicyDataSourceModel
 
-	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("org_name"), &data.OrgName)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("app_slug"), &data.AppSlug)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -107,14 +109,7 @@ func (d *JobApprovalPolicyDataSource) Read(ctx context.Context, req datasource.R
 		return
 	}
 
-	data = JobApprovalPolicyDataSourceModel{
-		ID:               state.ID,
-		OrgName:          state.OrgName,
-		AppSlug:          state.AppSlug,
-		Version:          state.Version,
-		DefaultRule:      state.DefaultRule,
-		EnvironmentRules: state.EnvironmentRules,
-	}
+	data = JobApprovalPolicyDataSourceModel(state)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -137,6 +132,9 @@ func (d *JobApprovalPolicyDataSource) Configure(ctx context.Context, req datasou
 
 func jobApprovalPolicyRuleDataSourceAttributes() map[string]dschema.Attribute {
 	return map[string]dschema.Attribute{
+		"require_comment": dschema.BoolAttribute{Computed: true, MarkdownDescription: "Require a comment from each approver."},
+		"comment_pattern": dschema.StringAttribute{Computed: true, MarkdownDescription: "RE2 expression that approval comments must match."},
+		"comment_hint":    dschema.StringAttribute{Computed: true, MarkdownDescription: "Guidance shown to approvers."},
 		"required_approvals": dschema.Int64Attribute{
 			Computed:            true,
 			MarkdownDescription: "Number of approvals required by this rule.",
