@@ -38,6 +38,10 @@ func TestResourceRefreshAndDelete(t *testing.T) {
 		newResource                func() resource.Resource
 		identifiers                []string
 	}{
+		{"VCS connection", "/organizations/example/vcs-connections/" + mappingID, "/organizations/example/vcs-connections/" + mappingID,
+			vcsResourceModel{vcsConnectionModel: vcsConnectionModel{ID: types.StringValue(mappingID), OrgName: types.StringValue("example")}}, NewVCSConnectionResource, []string{mappingID}},
+		{"freeze window", "/organizations/example/apps/app/environments/dev/freeze-windows", "/organizations/example/apps/app/environments/dev/freeze-windows/" + mappingID,
+			freezeResourceModel{freezeWindowModel: freezeWindowModel{ID: types.StringValue(mappingID), OrgName: types.StringValue("example"), AppSlug: types.StringValue("app"), EnvironmentSlug: types.StringValue("dev")}}, NewEnvironmentFreezeWindowResource, []string{mappingID}},
 		{"group", "/organizations/example/groups/platform", "/organizations/example/groups/platform",
 			GroupResourceModel{OrgName: types.StringValue("example"), Name: types.StringValue("platform"), Metadata: types.MapNull(types.StringType)},
 			NewGroupResource, []string{"example", "platform"}},
@@ -90,6 +94,8 @@ func TestResourceRefreshAndDelete(t *testing.T) {
 	for _, target := range targets {
 		targetCases := append([]resourceResponseCase(nil), cases...)
 		switch target.name {
+		case "freeze window":
+			targetCases = append(targetCases, resourceResponseCase{name: "missing from schedule", contentType: "application/json", body: `{"data":[]}`, status: 200, readOnly: true, detail: "did not include"})
 		case "group member":
 			targetCases = append(targetCases,
 				resourceResponseCase{name: "existing member", contentType: "application/json", body: `{"data":[{"username":"alice"}]}`, status: 200, readOnly: true},

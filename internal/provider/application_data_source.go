@@ -23,22 +23,22 @@ func NewApplicationDataSource() datasource.DataSource {
 
 type ApplicationDataSourceModel struct {
 	applicationPlanModel
-	OrgName        types.String `tfsdk:"org_name"`
-	Slug           types.String `tfsdk:"slug"`
-	ID             types.String `tfsdk:"id"`
-	Name           types.String `tfsdk:"name"`
-	Description    types.String `tfsdk:"description"`
-	ClusterID      types.String `tfsdk:"cluster_id"`
-	RepoURL        types.String `tfsdk:"repo_url"`
-	GitProvider    types.String `tfsdk:"git_provider"`
-	Ref            types.String `tfsdk:"ref"`
-	TriggerMode    types.String `tfsdk:"trigger_mode"`
-	TagPatternType types.String `tfsdk:"tag_pattern_type"`
-	TagPattern     types.String `tfsdk:"tag_pattern"`
-	VcsGitHubID    types.String `tfsdk:"vcs_github_id"`
-	CreatedAt      types.String `tfsdk:"created_at"`
-	UpdatedAt      types.String `tfsdk:"updated_at"`
-	UpdatedBy      types.String `tfsdk:"updated_by"`
+	OrgName         types.String `tfsdk:"org_name"`
+	Slug            types.String `tfsdk:"slug"`
+	ID              types.String `tfsdk:"id"`
+	Name            types.String `tfsdk:"name"`
+	Description     types.String `tfsdk:"description"`
+	ClusterID       types.String `tfsdk:"cluster_id"`
+	RepoURL         types.String `tfsdk:"repo_url"`
+	GitProvider     types.String `tfsdk:"git_provider"`
+	Ref             types.String `tfsdk:"ref"`
+	TriggerMode     types.String `tfsdk:"trigger_mode"`
+	TagPatternType  types.String `tfsdk:"tag_pattern_type"`
+	TagPattern      types.String `tfsdk:"tag_pattern"`
+	VCSConnectionID types.String `tfsdk:"vcs_connection_id"`
+	CreatedAt       types.String `tfsdk:"created_at"`
+	UpdatedAt       types.String `tfsdk:"updated_at"`
+	UpdatedBy       types.String `tfsdk:"updated_by"`
 }
 
 func (d *ApplicationDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -97,9 +97,9 @@ func (d *ApplicationDataSource) Schema(ctx context.Context, req datasource.Schem
 				Computed:            true,
 				MarkdownDescription: "Prefix, suffix, or regular expression used by tag-based triggers.",
 			},
-			"vcs_github_id": schema.StringAttribute{
+			"vcs_connection_id": schema.StringAttribute{
 				Computed:            true,
-				MarkdownDescription: "GitHub App integration ID when connected.",
+				MarkdownDescription: "UUID of the VCS connection used by the application.",
 			},
 			"comment_plans_enabled": schema.BoolAttribute{
 				Computed:            true,
@@ -208,9 +208,9 @@ func flattenApplicationDataSource(base ApplicationDataSourceModel, app sdk.App) 
 		tagPattern = types.StringValue(*app.TagPattern)
 	}
 
-	vcsGitHubID := types.StringNull()
-	if app.VcsGithubId != nil {
-		vcsGitHubID = types.StringValue(app.VcsGithubId.String())
+	vcsConnectionID := types.StringNull()
+	if app.VcsConnectionId != nil {
+		vcsConnectionID = types.StringValue(app.VcsConnectionId.String())
 	}
 
 	createdAt := types.StringNull()
@@ -242,7 +242,7 @@ func flattenApplicationDataSource(base ApplicationDataSourceModel, app sdk.App) 
 		TriggerMode:          triggerMode,
 		TagPatternType:       tagPatternType,
 		TagPattern:           tagPattern,
-		VcsGitHubID:          vcsGitHubID,
+		VCSConnectionID:      vcsConnectionID,
 		CreatedAt:            createdAt,
 		UpdatedAt:            updatedAt,
 		UpdatedBy:            updatedBy,

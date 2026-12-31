@@ -69,7 +69,7 @@ func TestApplicationResource_Schema(t *testing.T) {
 	assertResourceStringAttribute(t, attrs, "repo_url", true, false, false, false)
 	assertResourceStringAttribute(t, attrs, "git_provider", false, true, true, false)
 	assertResourceStringAttribute(t, attrs, "ref", false, true, true, false)
-	assertResourceStringAttribute(t, attrs, "vcs_github_id", false, true, false, false)
+	assertResourceStringAttribute(t, attrs, "vcs_connection_id", true, false, false, false)
 	assertResourceBoolAttribute(t, attrs, "skip_repo_access_validation", false, true, false)
 	assertResourceBoolAttribute(t, attrs, "comment_plans_enabled", false, true, true)
 	assertResourceBoolAttribute(t, attrs, "comment_plan_forks_enabled", false, true, true)
@@ -118,7 +118,7 @@ func TestStateFromApplication(t *testing.T) {
 
 	appID := openapi_types.UUID(uuid.MustParse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"))
 	clusterID := openapi_types.UUID(uuid.MustParse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"))
-	vcsGitHubID := openapi_types.UUID(uuid.MustParse("cccccccc-cccc-cccc-cccc-cccccccccccc"))
+	vcsConnectionID := openapi_types.UUID(uuid.MustParse("cccccccc-cccc-cccc-cccc-cccccccccccc"))
 	updatedBy := openapi_types.UUID(uuid.MustParse("dddddddd-dddd-dddd-dddd-dddddddddddd"))
 	description := "primary app"
 	ref := "main"
@@ -129,18 +129,18 @@ func TestStateFromApplication(t *testing.T) {
 		OrgName:                  types.StringValue("platform"),
 		SkipRepoAccessValidation: types.BoolValue(true),
 	}, sdk.App{
-		Id:          appID,
-		Slug:        "payments",
-		Name:        "Payments",
-		Description: &description,
-		ClusterId:   clusterID,
-		RepoUrl:     "https://github.com/nomatron/payments",
-		GitProvider: sdk.Github,
-		Ref:         &ref,
-		VcsGithubId: &vcsGitHubID,
-		CreatedAt:   createdAt,
-		UpdatedAt:   updatedAt,
-		UpdatedBy:   &updatedBy,
+		Id:              appID,
+		Slug:            "payments",
+		Name:            "Payments",
+		Description:     &description,
+		ClusterId:       clusterID,
+		RepoUrl:         "https://github.com/nomatron/payments",
+		GitProvider:     sdk.Github,
+		Ref:             &ref,
+		VcsConnectionId: &vcsConnectionID,
+		CreatedAt:       createdAt,
+		UpdatedAt:       updatedAt,
+		UpdatedBy:       &updatedBy,
 	})
 
 	if state.OrgName.ValueString() != "platform" {
@@ -170,8 +170,8 @@ func TestStateFromApplication(t *testing.T) {
 	if state.Ref.ValueString() != ref {
 		t.Fatalf("unexpected ref: %q", state.Ref.ValueString())
 	}
-	if state.VcsGitHubID.ValueString() != vcsGitHubID.String() {
-		t.Fatalf("unexpected vcs_github_id: %q", state.VcsGitHubID.ValueString())
+	if state.VCSConnectionID.ValueString() != vcsConnectionID.String() {
+		t.Fatalf("unexpected vcs_connection_id: %q", state.VCSConnectionID.ValueString())
 	}
 	if !state.SkipRepoAccessValidation.ValueBool() {
 		t.Fatal("expected skip_repo_access_validation to preserve configured value")
@@ -194,10 +194,10 @@ func TestStateFromApplication_WithNullOptionalFields(t *testing.T) {
 	clusterID := openapi_types.UUID(uuid.MustParse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"))
 
 	state := stateFromApplication(ApplicationResourceModel{
-		OrgName:     types.StringValue("platform"),
-		Description: types.StringNull(),
-		Ref:         types.StringValue("main"),
-		VcsGitHubID: types.StringNull(),
+		OrgName:         types.StringValue("platform"),
+		Description:     types.StringNull(),
+		Ref:             types.StringValue("main"),
+		VCSConnectionID: types.StringNull(),
 	}, sdk.App{
 		Id:          appID,
 		Slug:        "payments",
@@ -210,8 +210,8 @@ func TestStateFromApplication_WithNullOptionalFields(t *testing.T) {
 	if !state.Description.IsNull() {
 		t.Fatal("expected description to be null")
 	}
-	if !state.VcsGitHubID.IsNull() {
-		t.Fatal("expected vcs_github_id to be null")
+	if !state.VCSConnectionID.IsNull() {
+		t.Fatal("expected vcs_connection_id to be null")
 	}
 	if state.Ref.ValueString() != "main" {
 		t.Fatalf("expected ref to preserve base state, got %q", state.Ref.ValueString())
@@ -353,8 +353,9 @@ func TestCommentPlanSettingsLifecycle(t *testing.T) {
 			readPath:   "/organizations/example/apps/example-app",
 			config: map[string]any{
 				"org_name": "example", "slug": "example-app", "name": "Example App",
-				"cluster_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-				"repo_url":   "https://example.com/example/app",
+				"cluster_id":        "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+				"repo_url":          "https://example.com/example/app",
+				"vcs_connection_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
 			},
 			lookup: map[string]any{"org_name": "example", "slug": "example-app"},
 			enabled: map[string]any{
@@ -406,10 +407,23 @@ func TestCommentPlanSettingsLifecycle(t *testing.T) {
 					recorder := httptest.NewRecorder()
 					recorder.Header().Set("Content-Type", "application/json")
 					if req.Method != http.MethodGet {
-						defer req.Body.Close()
+						defer func() { _ = req.Body.Close() }()
 						body := make(map[string]any)
 						if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 							return nil, err
+						}
+						if tc.name == "application" && req.Method == "POST" && body["vcs_connection_id"] != tc.config["vcs_connection_id"] {
+							t.Errorf("missing connection: %v", body)
+						}
+						if tc.name == "application" && req.Method == "PATCH" {
+							for _, k := range []string{"vcs_connection_id", "repo_url"} {
+								if body[k] != wantSettings[k] {
+									t.Errorf("%s mismatch %v", k, body)
+								}
+							}
+							if _, sent := body["git_provider"]; sent {
+								t.Error("PATCH must omit git_provider")
+							}
 						}
 						for key := range tc.disabled {
 							got, sent := body[key]
@@ -567,7 +581,14 @@ func TestCommentPlanSettingsLifecycle(t *testing.T) {
 			checkPlanSettingsValues(t, data.State, dataSourceType, tc.effective)
 
 			// Removing configured opt-ins sends false values and clears the allowlist.
-			write(on, tc.config, tc.disabled, tc.disabled, tc.disabled)
+			off = write(on, tc.config, tc.disabled, tc.disabled, tc.disabled)
+			if tc.name == "application" {
+				change := map[string]any{"vcs_connection_id": "dddddddd-dddd-4ddd-addd-dddddddddddd", "repo_url": "https://gitlab.example.com/group/app.git"}
+				moved := maps.Clone(tc.config)
+				maps.Copy(moved, change)
+				moved["git_provider"] = "gitlab"
+				write(off, moved, change, change, nil)
+			}
 		})
 	}
 }
@@ -636,5 +657,27 @@ func checkPlanSettingsDiagnostics(t *testing.T, diags []*tfprotov6.Diagnostic) {
 		if diag.Severity == tfprotov6.DiagnosticSeverityError {
 			t.Fatalf("%s: %s", diag.Summary, diag.Detail)
 		}
+	}
+}
+
+func TestUpgradeApplicationState(t *testing.T) {
+	ctx := t.Context()
+	server := providerserver.NewProtocol6(New("test")())()
+	schema, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := schema.ResourceSchemas["nomatron_application"]
+	if app.Version != 1 {
+		t.Fatal(app.Version)
+	}
+	result, err := server.UpgradeResourceState(ctx, &tfprotov6.UpgradeResourceStateRequest{TypeName: "nomatron_application", Version: 0, RawState: &tfprotov6.RawState{JSON: []byte(`{"id":"abc","slug":"app","vcs_github_id":"legacy"}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPlanSettingsDiagnostics(t, result.Diagnostics)
+	fields := planSettingsTestValues(t, result.UpgradedState, app.ValueType())
+	if _, ok := fields["vcs_github_id"]; ok || !fields["vcs_connection_id"].IsNull() || !fields["id"].Equal(tftypes.NewValue(tftypes.String, "abc")) {
+		t.Fatal(fields)
 	}
 }

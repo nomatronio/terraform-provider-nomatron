@@ -600,15 +600,7 @@ func stateFromAppJob(base JobResourceModel, job sdk.AppJob) JobResourceModel {
 		defaultNamespace = types.StringValue(job.DefaultNamespace)
 	}
 
-	repoURL := base.RepoURL
-	if repoURL.IsUnknown() {
-		repoURL = types.StringNull()
-	}
-	if job.RepoURL != nil {
-		repoURL = types.StringValue(*job.RepoURL)
-	} else {
-		repoURL = types.StringNull()
-	}
+	repoURL := types.StringPointerValue(job.RepoURL)
 
 	effectiveRepoURL := types.StringNull()
 	if job.EffectiveRepoURL != "" {

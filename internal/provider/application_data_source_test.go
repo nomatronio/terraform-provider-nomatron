@@ -61,7 +61,8 @@ func TestApplicationDataSource_Schema(t *testing.T) {
 	assertApplicationDataSourceStringAttribute(t, attrs, "repo_url", false, false, true)
 	assertApplicationDataSourceStringAttribute(t, attrs, "git_provider", false, false, true)
 	assertApplicationDataSourceStringAttribute(t, attrs, "ref", false, false, true)
-	assertApplicationDataSourceStringAttribute(t, attrs, "vcs_github_id", false, false, true)
+	assertApplicationDataSourceBoolAttribute(t, attrs, "comment_plans_enabled", false, false, true)
+	assertApplicationDataSourceStringAttribute(t, attrs, "vcs_connection_id", false, false, true)
 	assertApplicationDataSourceStringAttribute(t, attrs, "created_at", false, false, true)
 	assertApplicationDataSourceStringAttribute(t, attrs, "updated_at", false, false, true)
 	assertApplicationDataSourceStringAttribute(t, attrs, "updated_by", false, false, true)
@@ -131,7 +132,7 @@ func TestFlattenApplicationDataSource(t *testing.T) {
 
 	appID := openapi_types.UUID(uuid.MustParse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"))
 	clusterID := openapi_types.UUID(uuid.MustParse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"))
-	vcsGitHubID := openapi_types.UUID(uuid.MustParse("cccccccc-cccc-cccc-cccc-cccccccccccc"))
+	vcsConnectionID := openapi_types.UUID(uuid.MustParse("cccccccc-cccc-cccc-cccc-cccccccccccc"))
 	updatedBy := openapi_types.UUID(uuid.MustParse("dddddddd-dddd-dddd-dddd-dddddddddddd"))
 	description := "primary app"
 	ref := "main"
@@ -142,18 +143,18 @@ func TestFlattenApplicationDataSource(t *testing.T) {
 		OrgName: types.StringValue("platform"),
 		Slug:    types.StringValue("payments"),
 	}, sdk.App{
-		Id:          appID,
-		Slug:        "payments",
-		Name:        "Payments",
-		Description: &description,
-		ClusterId:   clusterID,
-		RepoUrl:     "https://github.com/nomatron/payments",
-		GitProvider: sdk.Github,
-		Ref:         &ref,
-		VcsGithubId: &vcsGitHubID,
-		CreatedAt:   createdAt,
-		UpdatedAt:   updatedAt,
-		UpdatedBy:   &updatedBy,
+		Id:              appID,
+		Slug:            "payments",
+		Name:            "Payments",
+		Description:     &description,
+		ClusterId:       clusterID,
+		RepoUrl:         "https://github.com/nomatron/payments",
+		GitProvider:     sdk.Github,
+		Ref:             &ref,
+		VcsConnectionId: &vcsConnectionID,
+		CreatedAt:       createdAt,
+		UpdatedAt:       updatedAt,
+		UpdatedBy:       &updatedBy,
 	})
 
 	if data.OrgName.ValueString() != "platform" {
@@ -183,8 +184,8 @@ func TestFlattenApplicationDataSource(t *testing.T) {
 	if data.Ref.ValueString() != ref {
 		t.Fatalf("unexpected ref: %q", data.Ref.ValueString())
 	}
-	if data.VcsGitHubID.ValueString() != vcsGitHubID.String() {
-		t.Fatalf("unexpected vcs_github_id: %q", data.VcsGitHubID.ValueString())
+	if data.VCSConnectionID.ValueString() != vcsConnectionID.String() {
+		t.Fatalf("unexpected vcs_connection_id: %q", data.VCSConnectionID.ValueString())
 	}
 	if data.CreatedAt.ValueString() != createdAt.Format(time.RFC3339) {
 		t.Fatalf("unexpected created_at: %q", data.CreatedAt.ValueString())
@@ -221,8 +222,8 @@ func TestFlattenApplicationDataSource_WithNullOptionalFields(t *testing.T) {
 	if !data.Ref.IsNull() {
 		t.Fatal("expected ref to be null")
 	}
-	if !data.VcsGitHubID.IsNull() {
-		t.Fatal("expected vcs_github_id to be null")
+	if !data.VCSConnectionID.IsNull() {
+		t.Fatal("expected vcs_connection_id to be null")
 	}
 	if !data.CreatedAt.IsNull() {
 		t.Fatal("expected created_at to be null")

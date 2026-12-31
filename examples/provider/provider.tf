@@ -1,13 +1,18 @@
+variable "service_account_token" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
 terraform {
   required_providers {
     nomatron = {
-      source  = "nomatronio/nomatron"
-      version = "~> 0.6"
+      source = "nomatronio/nomatron"
     }
   }
 }
 
 provider "nomatron" {
-  address = "http://localhost:4649"
+  address = "https://nomatron.example.com"
   token   = var.service_account_token
 }

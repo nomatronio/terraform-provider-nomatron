@@ -34,8 +34,12 @@ func isCompleteListMiss(err error) bool {
 }
 
 func readAPIData[T any](target string, rsp *http.Response, requestErr error) (T, error) {
+	return readAPIDataStatus[T](target, rsp, requestErr, http.StatusOK)
+}
+
+func readAPIDataStatus[T any](target string, rsp *http.Response, requestErr error, status int) (T, error) {
 	var result T
-	body, err := readAPIResponse(target, rsp, requestErr, http.StatusOK)
+	body, err := readAPIResponse(target, rsp, requestErr, status)
 	if err != nil {
 		return result, err
 	}
@@ -79,7 +83,7 @@ func readAPIResponse(target string, rsp *http.Response, requestErr error, succes
 		}
 		return nil, fmt.Errorf("%s: request failed: %s", target, requestErr)
 	}
-	defer rsp.Body.Close()
+	defer func() { _ = rsp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(rsp.Body, maxAPIResponseBytes+1))
 	if err != nil {
 		detail := redactAPIResponse(rsp, err.Error())

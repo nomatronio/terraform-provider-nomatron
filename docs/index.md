@@ -16,7 +16,8 @@ Common provider use cases include:
 
 - Bootstrapping Nomatron organizations, users, groups, roles, and service accounts.
 - Creating applications, environments, jobs, variables, and approval policies as code.
-- Registering Nomad clusters and GitHub App integrations used by Nomatron deployments.
+- Registering Nomad clusters and connecting applications to GitHub, GitLab or generic Git repositories.
+- Scheduling deployment freezes for individual environments.
 - Reading existing Nomatron resources into Terraform modules.
 - Minting ephemeral Nomatron agent and service account tokens without storing raw token values in Terraform state.
 - Running operational Terraform actions such as importing Nomad jobs or creating speculative plans.
@@ -26,17 +27,22 @@ For product details, visit [nomatron.io](https://nomatron.io). For platform docu
 ## Example Usage
 
 ```terraform
+variable "service_account_token" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
 terraform {
   required_providers {
     nomatron = {
-      source  = "nomatronio/nomatron"
-      version = "~> 0.6"
+      source = "nomatronio/nomatron"
     }
   }
 }
 
 provider "nomatron" {
-  address = "http://localhost:4649"
+  address = "https://nomatron.example.com"
   token   = var.service_account_token
 }
 ```
@@ -47,10 +53,14 @@ provider "nomatron" {
 ### Required
 
 - `address` (String) The Nomatron API address.
-- `token` (String) The Nomatron service account token.
+- `token` (String, Sensitive) The Nomatron service account token.
 
 ### Optional
 
-- `tls_ca_cert` (String) The path to the TLS CA certificate file.
-- `tls_cert` (String) The path to the TLS certificate file.
-- `tls_key` (String) The path to the TLS key file.
+- `tls_ca_cert` (String) PEM-encoded CA certificate bundle.
+- `tls_cert` (String) PEM-encoded TLS client certificate.
+- `tls_key` (String, Sensitive) PEM-encoded TLS client private key.
+
+## Application connections
+
+Set `vcs_connection_id` to an existing GitHub integration UUID or the ID of a VCS connection. Use sensitive ephemeral variables for write-only credentials. Increment `credentials_version` on the connection when rotating those credentials.

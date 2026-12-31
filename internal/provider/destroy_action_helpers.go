@@ -68,7 +68,7 @@ func applyDestroyPlan(ctx context.Context, client *sdk.ClientWithResponses, orgN
 	}
 
 	for _, planID := range planIDs {
-		rsp, err := client.CreateDestroyApplyWithResponse(ctx, orgName, planID)
+		rsp, err := client.CreateDestroyApplyWithResponse(ctx, orgName, planID, sdk.CreateDestroyApplyJSONRequestBody{})
 		if err != nil {
 			resp.Diagnostics.AddError("Failed To Apply Destroy Plan", err.Error())
 			return

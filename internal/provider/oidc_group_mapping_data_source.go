@@ -145,17 +145,7 @@ func (d *OIDCGroupMappingDataSource) Read(ctx context.Context, req datasource.Re
 	}
 
 	state := stateFromOIDCGroupMapping(data.ProviderSlug.ValueString(), mapping)
-	data = OIDCGroupMappingDataSourceModel{
-		ID:            state.ID,
-		ProviderSlug:  state.ProviderSlug,
-		ProviderID:    state.ProviderID,
-		ExternalGroup: state.ExternalGroup,
-		Role:          state.Role,
-		Domain:        state.Domain,
-		Description:   state.Description,
-		Enabled:       state.Enabled,
-		CreatedAt:     state.CreatedAt,
-	}
+	data = OIDCGroupMappingDataSourceModel(state)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }

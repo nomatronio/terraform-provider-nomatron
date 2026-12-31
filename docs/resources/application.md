@@ -13,15 +13,21 @@ Nomatron application resource.
 ## Example Usage
 
 ```terraform
+data "nomatron_vcs_connection" "github" {
+  org_name = "platform"
+  id       = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+}
+
 resource "nomatron_application" "example" {
-  org_name     = "platform"
-  name         = "Payments"
-  slug         = "payments"
-  cluster_id   = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-  repo_url     = "https://github.com/nomatron/payments"
-  git_provider = "github"
-  trigger_mode = "branch_commit"
-  ref          = "main"
+  org_name          = "platform"
+  name              = "Payments"
+  slug              = "payments"
+  cluster_id        = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+  repo_url          = "https://github.com/nomatron/payments"
+  vcs_connection_id = data.nomatron_vcs_connection.github.id
+  git_provider      = "github"
+  trigger_mode      = "branch_commit"
+  ref               = "main"
 
   comment_plans_enabled      = true
   comment_plan_environments  = ["preview"]
@@ -29,15 +35,16 @@ resource "nomatron_application" "example" {
 }
 
 resource "nomatron_application" "tagged_release" {
-  org_name         = "platform"
-  name             = "Payments Tagged Release"
-  slug             = "payments-tagged-release"
-  cluster_id       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-  repo_url         = "https://github.com/nomatron/payments"
-  git_provider     = "github"
-  trigger_mode     = "tag"
-  tag_pattern_type = "prefix"
-  tag_pattern      = "v-"
+  org_name          = "platform"
+  name              = "Payments Tagged Release"
+  slug              = "payments-tagged-release"
+  cluster_id        = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+  repo_url          = "https://github.com/nomatron/payments"
+  vcs_connection_id = data.nomatron_vcs_connection.github.id
+  git_provider      = "github"
+  trigger_mode      = "tag"
+  tag_pattern_type  = "prefix"
+  tag_pattern       = "v-"
 }
 
 resource "nomatron_application" "bootstrap_without_repo_validation" {
@@ -46,6 +53,7 @@ resource "nomatron_application" "bootstrap_without_repo_validation" {
   slug                        = "bootstrap-app"
   cluster_id                  = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   repo_url                    = "https://github.com/nomatron/bootstrap-app"
+  vcs_connection_id           = data.nomatron_vcs_connection.github.id
   git_provider                = "github"
   trigger_mode                = "branch_commit"
   ref                         = "main"
@@ -61,7 +69,8 @@ resource "nomatron_application" "bootstrap_without_repo_validation" {
 - `cluster_id` (String) Nomad cluster ID backing the application.
 - `name` (String) Application display name.
 - `org_name` (String) Organization name that owns the application.
-- `repo_url` (String) Source repository URL.
+- `repo_url` (String) HTTPS or SSH clone URL matching the connection host.
+- `vcs_connection_id` (String) UUID of the organization or global VCS connection. Existing GitHub integrations use their integration UUID.
 
 ### Optional
 
@@ -69,14 +78,13 @@ resource "nomatron_application" "bootstrap_without_repo_validation" {
 - `comment_plan_forks_enabled` (Boolean) Allow comment-triggered plans for pull requests from forks. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.
 - `comment_plans_enabled` (Boolean) Enable plans triggered by pull request comments. Defaults to false. Setting this on creation or changing it later requires organization admin permissions.
 - `description` (String) Application description.
-- `git_provider` (String) Git provider for the repository, such as `github`.
+- `git_provider` (String) Optional provider assertion on create. The VCS connection determines the provider (github, gitlab or git).
 - `ref` (String) Branch ref tracked when `trigger_mode` is `branch_commit`. Defaults to `main` when omitted.
 - `skip_repo_access_validation` (Boolean) Skip GitHub repository/install access validation when creating the application. Use only for bootstrap or automation flows where the integration may be installed after Terraform creates the app.
 - `slug` (String) Stable application slug. If omitted, the server generates one.
 - `tag_pattern` (String) Prefix, suffix, or regular expression used when `trigger_mode` is `tag`. Leave unset for `semver`.
 - `tag_pattern_type` (String) Tag matching style for tag-based triggers: `semver`, `prefix`, `suffix`, or `custom_regex`.
 - `trigger_mode` (String) Deployment trigger mode. Use `branch_commit` to deploy from branch pushes, or `tag` to deploy from matching Git tags. Defaults to `branch_commit`.
-- `vcs_github_id` (String) Optional GitHub App integration ID for repository sync.
 
 ### Read-Only
 

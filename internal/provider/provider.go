@@ -55,19 +55,21 @@ func (p *NomatronProvider) Schema(ctx context.Context, req provider.SchemaReques
 				Required:            true,
 			},
 			"token": schema.StringAttribute{
+				Sensitive:           true,
 				MarkdownDescription: "The Nomatron service account token.",
 				Required:            true,
 			},
 			"tls_cert": schema.StringAttribute{
-				MarkdownDescription: "The path to the TLS certificate file.",
+				MarkdownDescription: "PEM-encoded TLS client certificate.",
 				Optional:            true,
 			},
 			"tls_key": schema.StringAttribute{
-				MarkdownDescription: "The path to the TLS key file.",
+				Sensitive:           true,
+				MarkdownDescription: "PEM-encoded TLS client private key.",
 				Optional:            true,
 			},
 			"tls_ca_cert": schema.StringAttribute{
-				MarkdownDescription: "The path to the TLS CA certificate file.",
+				MarkdownDescription: "PEM-encoded CA certificate bundle.",
 				Optional:            true,
 			},
 		},
@@ -133,6 +135,8 @@ func (p *NomatronProvider) Resources(ctx context.Context) []func() resource.Reso
 		NewVariableResource,
 		NewUserResource,
 		NewJobApprovalPolicyResource,
+		NewVCSConnectionResource,
+		NewEnvironmentFreezeWindowResource,
 	}
 }
 
@@ -156,6 +160,8 @@ func (p *NomatronProvider) DataSources(ctx context.Context) []func() datasource.
 		NewServiceAccountDataSource,
 		NewUsersDataSource,
 		NewJobApprovalPolicyDataSource,
+		NewVCSConnectionDataSource,
+		NewEnvironmentFreezeWindowDataSource,
 	}
 }
 

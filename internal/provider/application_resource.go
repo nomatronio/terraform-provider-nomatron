@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -18,13 +19,17 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/nomatronio/nomatron/pkg/api/sdk"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 var _ resource.Resource = &ApplicationResource{}
 var _ resource.ResourceWithImportState = &ApplicationResource{}
+var _ resource.ResourceWithUpgradeState = &ApplicationResource{}
 
 type ApplicationResource struct {
 	client *sdk.ClientWithResponses
@@ -48,7 +53,7 @@ type ApplicationResourceModel struct {
 	TriggerMode              types.String `tfsdk:"trigger_mode"`
 	TagPatternType           types.String `tfsdk:"tag_pattern_type"`
 	TagPattern               types.String `tfsdk:"tag_pattern"`
-	VcsGitHubID              types.String `tfsdk:"vcs_github_id"`
+	VCSConnectionID          types.String `tfsdk:"vcs_connection_id"`
 	SkipRepoAccessValidation types.Bool   `tfsdk:"skip_repo_access_validation"`
 	CreatedAt                types.String `tfsdk:"created_at"`
 	UpdatedAt                types.String `tfsdk:"updated_at"`
@@ -153,6 +158,7 @@ func (r *ApplicationResource) Metadata(ctx context.Context, req resource.Metadat
 
 func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		Version:             1,
 		MarkdownDescription: "Nomatron application resource.",
 		Attributes: map[string]schema.Attribute{
 			"org_name": schema.StringAttribute{
@@ -190,22 +196,13 @@ func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaReq
 				Required:            true,
 				MarkdownDescription: "Nomad cluster ID backing the application.",
 			},
-			"repo_url": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Source repository URL.",
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
-			},
+			"repo_url": schema.StringAttribute{Required: true, MarkdownDescription: "HTTPS or SSH clone URL matching the connection host."},
 			"git_provider": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Git provider for the repository, such as `github`.",
-				PlanModifiers: []planmodifier.String{
-					lowerCaseString(),
-					stringplanmodifier.RequiresReplace(),
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Validators:          []validator.String{stringvalidator.OneOfCaseInsensitive("github", "gitlab", "git")},
+				MarkdownDescription: "Optional provider assertion on create. The VCS connection determines the provider (github, gitlab or git).",
+				PlanModifiers:       []planmodifier.String{lowerCaseString()},
 			},
 			"ref": schema.StringAttribute{
 				Optional:            true,
@@ -239,12 +236,8 @@ func (r *ApplicationResource) Schema(ctx context.Context, req resource.SchemaReq
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
-			"vcs_github_id": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "Optional GitHub App integration ID for repository sync.",
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
+			"vcs_connection_id": schema.StringAttribute{
+				Required: true, MarkdownDescription: "UUID of the organization or global VCS connection. Existing GitHub integrations use their integration UUID.",
 			},
 			"skip_repo_access_validation": schema.BoolAttribute{
 				Optional:            true,
@@ -375,13 +368,10 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 		slug := plan.Slug.ValueString()
 		body.Slug = &slug
 	}
-	if !plan.VcsGitHubID.IsNull() && !plan.VcsGitHubID.IsUnknown() && plan.VcsGitHubID.ValueString() != "" {
-		vcsGitHubID, parseErr := parseAgentID(plan.VcsGitHubID.ValueString())
-		if parseErr != nil {
-			resp.Diagnostics.AddError("Invalid GitHub Integration ID", parseErr.Error())
-			return
-		}
-		body.VcsGithubId = &vcsGitHubID
+	body.VcsConnectionId, err = parseApplicationID(plan.VCSConnectionID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid VCS Connection ID", err.Error())
+		return
 	}
 
 	// Use configuration presence so server defaults do not require admin permissions.
@@ -481,6 +471,21 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 
 	body := sdk.UpdateAppJSONRequestBody{}
+	if stringValueChanged(plan.VCSConnectionID, state.VCSConnectionID) {
+		id, err := parseApplicationID(plan.VCSConnectionID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid VCS Connection ID", err.Error())
+			return
+		}
+		body.VcsConnectionId = &id
+	}
+	if stringValueChanged(plan.RepoURL, state.RepoURL) {
+		body.RepoUrl = plan.RepoURL.ValueStringPointer()
+	}
+	if !plan.GitProvider.IsUnknown() && stringValueChanged(plan.GitProvider, state.GitProvider) && body.VcsConnectionId == nil {
+		resp.Diagnostics.AddError("Connection determines Git provider", "Select a matching vcs_connection_id when changing git_provider.")
+		return
+	}
 
 	if stringValueChanged(plan.Name, state.Name) {
 		name := plan.Name.ValueString()
@@ -639,12 +644,9 @@ func stateFromApplication(base ApplicationResourceModel, app sdk.App) Applicatio
 		tagPattern = types.StringValue(*app.TagPattern)
 	}
 
-	vcsGitHubID := base.VcsGitHubID
-	if vcsGitHubID.IsUnknown() {
-		vcsGitHubID = types.StringNull()
-	}
-	if app.VcsGithubId != nil {
-		vcsGitHubID = types.StringValue(app.VcsGithubId.String())
+	vcsConnectionID := types.StringNull()
+	if app.VcsConnectionId != nil {
+		vcsConnectionID = types.StringValue(app.VcsConnectionId.String())
 	}
 
 	createdAt := types.StringNull()
@@ -702,7 +704,7 @@ func stateFromApplication(base ApplicationResourceModel, app sdk.App) Applicatio
 		TriggerMode:              triggerMode,
 		TagPatternType:           tagPatternType,
 		TagPattern:               tagPattern,
-		VcsGitHubID:              vcsGitHubID,
+		VCSConnectionID:          vcsConnectionID,
 		SkipRepoAccessValidation: base.SkipRepoAccessValidation,
 		CreatedAt:                createdAt,
 		UpdatedAt:                updatedAt,
@@ -762,4 +764,19 @@ func applyApplicationTriggerUpdate(plan, state ApplicationResourceModel, body *s
 
 func parseApplicationID(raw string) (openapi_types.UUID, error) {
 	return parseAgentID(raw)
+}
+
+// Decode version zero against the current schema, dropping the retired GitHub
+// attribute. Refresh resolves the connection from the application itself.
+func (r *ApplicationResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{0: {StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+		value, err := req.RawState.UnmarshalWithOpts(resp.State.Schema.Type().TerraformType(ctx), tfprotov6.UnmarshalOpts{
+			ValueFromJSONOpts: tftypes.ValueFromJSONOpts{IgnoreUndefinedAttributes: true},
+		})
+		if err != nil {
+			resp.Diagnostics.AddError("Could not upgrade application state", err.Error())
+			return
+		}
+		resp.State.Raw = value
+	}}}
 }
