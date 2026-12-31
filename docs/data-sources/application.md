@@ -30,6 +30,12 @@ data "nomatron_application" "example" {
 ### Read-Only
 
 - `cluster_id` (String) Nomad cluster ID backing the application.
+- `comment_plan_environments` (Set of String) Environment slugs allowed for comment-triggered plans.
+- `comment_plan_environments_effective` (Boolean) Whether the comment plan environment allowlist is in effect, as reported by Nomatron.
+- `comment_plan_forks_effective` (Boolean) Whether comment-triggered plans from forks are in effect, as reported by Nomatron.
+- `comment_plan_forks_enabled` (Boolean) Whether comment-triggered plans from forks are allowed in the application settings.
+- `comment_plans_effective` (Boolean) Whether comment-triggered plans are in effect, as reported by Nomatron.
+- `comment_plans_enabled` (Boolean) Whether comment-triggered plans are enabled in the application settings.
 - `created_at` (String) Timestamp when the application was created.
 - `description` (String) Application description.
 - `git_provider` (String) Git provider for the repository.

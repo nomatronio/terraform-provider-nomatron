@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -190,17 +189,5 @@ func TestStateFromNomadCluster_PreservesExplicitEmptyDescription(t *testing.T) {
 	}
 	if state.Description.ValueString() != "" {
 		t.Fatalf("unexpected description: %q", state.Description.ValueString())
-	}
-}
-
-func TestNomadClusterNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &nomadClusterNotFoundError{name: "primary"}
-	if !isNomadClusterNotFound(err) {
-		t.Fatal("expected nomadClusterNotFoundError to be recognized")
-	}
-	if isNomadClusterNotFound(errors.New("other")) {
-		t.Fatal("expected non-cluster error to be ignored")
 	}
 }

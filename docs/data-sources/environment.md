@@ -33,6 +33,8 @@ data "nomatron_environment" "example" {
 
 - `cluster_id` (String) Nomad cluster ID used by the environment.
 - `created_at` (String) Timestamp when the environment was created.
+- `fork_plans_allowed` (Boolean) Whether plans from forked pull requests are allowed in the environment settings.
+- `fork_plans_effective` (Boolean) Whether fork plans are allowed in this environment under the effective Nomatron policy.
 - `id` (String) Environment ID.
 - `name` (String) Environment display name.
 - `namespace` (String) Nomad namespace for the environment.

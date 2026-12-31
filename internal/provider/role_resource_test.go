@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -229,18 +228,6 @@ func TestTerraformListToStringSlice_Null(t *testing.T) {
 	}
 	if out != nil {
 		t.Fatalf("expected nil output, got %#v", out)
-	}
-}
-
-func TestRoleNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &roleNotFoundError{name: "viewer"}
-	if !isRoleNotFound(err) {
-		t.Fatal("expected roleNotFoundError to be recognized")
-	}
-	if isRoleNotFound(errors.New("other")) {
-		t.Fatal("expected non-role error to be ignored")
 	}
 }
 

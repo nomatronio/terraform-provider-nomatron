@@ -450,7 +450,7 @@ func (r *VariableResource) Read(ctx context.Context, req resource.ReadRequest, r
 
 	variableRecord, err := getVariableByScope(ctx, r.client, state, variableID)
 	if err != nil {
-		if isVariableNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -522,7 +522,7 @@ func (r *VariableResource) Update(ctx context.Context, req resource.UpdateReques
 
 	variableRecord, err := updateVariableByScope(ctx, r.client, plan, variableID, body)
 	if err != nil {
-		if isVariableNotFound(err) {
+		if isAPINotFound(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -587,9 +587,6 @@ func (r *VariableResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 
 	if err := deleteVariableByScope(ctx, r.client, state, variableID); err != nil {
-		if isVariableNotFound(err) {
-			return
-		}
 		resp.Diagnostics.AddError("Failed To Delete Variable", err.Error())
 	}
 }
@@ -608,6 +605,10 @@ func (r *VariableResource) ImportState(ctx context.Context, req resource.ImportS
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), variableID)...)
 }
 
+func parseVariableUUID(raw string) (openapi_types.UUID, error) {
+	return parseAgentID(raw)
+}
+
 type variableNotFoundError struct {
 	scope string
 	id    string
@@ -615,15 +616,6 @@ type variableNotFoundError struct {
 
 func (e *variableNotFoundError) Error() string {
 	return fmt.Sprintf("variable %q in scope %q not found", e.id, e.scope)
-}
-
-func isVariableNotFound(err error) bool {
-	_, ok := err.(*variableNotFoundError)
-	return ok
-}
-
-func parseVariableUUID(raw string) (openapi_types.UUID, error) {
-	return parseAgentID(raw)
 }
 
 func normalizeVariableScope(raw string) string {
@@ -819,216 +811,89 @@ func createVariableByScope(ctx context.Context, client *sdk.ClientWithResponses,
 	}
 }
 
-func getVariableByScope(ctx context.Context, client *sdk.ClientWithResponses, data VariableResourceModel, variableID openapi_types.UUID) (sdk.Variable, error) {
+func variableTarget(data VariableResourceModel, id openapi_types.UUID) string {
 	switch normalizeVariableScope(data.Scope.ValueString()) {
 	case variableScopeGlobal:
-		rsp, err := client.GetGlobalVariableWithResponse(ctx, variableID)
-		if err != nil {
-			return sdk.Variable{}, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.Variable{}, &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.JSON200 == nil {
-			return sdk.Variable{}, fmt.Errorf("expected 200 response when reading global variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, nil
+		return fmt.Sprintf("global variable %q", id)
 	case variableScopeOrganization:
-		rsp, err := client.GetOrganizationVariableWithResponse(ctx, data.OrgName.ValueString(), variableID)
-		if err != nil {
-			return sdk.Variable{}, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.Variable{}, &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.JSON200 == nil {
-			return sdk.Variable{}, fmt.Errorf("expected 200 response when reading organization variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, nil
+		return fmt.Sprintf("variable %q in organization %q", id, data.OrgName.ValueString())
 	case variableScopeApp:
-		rsp, err := client.GetAppVariableWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID)
-		if err != nil {
-			return sdk.Variable{}, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.Variable{}, &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.JSON200 == nil {
-			return sdk.Variable{}, fmt.Errorf("expected 200 response when reading app variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, nil
+		return fmt.Sprintf("variable %q in application %q in organization %q", id, data.AppSlug.ValueString(), data.OrgName.ValueString())
 	default:
-		rsp, err := client.GetAppJobVariableWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID)
-		if err != nil {
-			return sdk.Variable{}, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.Variable{}, &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.JSON200 == nil {
-			return sdk.Variable{}, fmt.Errorf("expected 200 response when reading job variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, nil
+		return fmt.Sprintf("variable %q for job %q in application %q in organization %q", id, data.JobSlug.ValueString(), data.AppSlug.ValueString(), data.OrgName.ValueString())
 	}
+}
+
+func getVariableByScope(ctx context.Context, client *sdk.ClientWithResponses, data VariableResourceModel, variableID openapi_types.UUID) (sdk.Variable, error) {
+	var rsp *http.Response
+	var err error
+	switch normalizeVariableScope(data.Scope.ValueString()) {
+	case variableScopeGlobal:
+		rsp, err = client.GetGlobalVariable(ctx, variableID)
+	case variableScopeOrganization:
+		rsp, err = client.GetOrganizationVariable(ctx, data.OrgName.ValueString(), variableID)
+	case variableScopeApp:
+		rsp, err = client.GetAppVariable(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID)
+	default:
+		rsp, err = client.GetAppJobVariable(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID)
+	}
+	return readAPIData[sdk.Variable](variableTarget(data, variableID), rsp, err)
 }
 
 func updateVariableByScope(ctx context.Context, client *sdk.ClientWithResponses, data VariableResourceModel, variableID openapi_types.UUID, body sdk.UpdateVariableRequest) (sdk.Variable, error) {
+	var rsp *http.Response
+	var err error
 	switch normalizeVariableScope(data.Scope.ValueString()) {
 	case variableScopeGlobal:
-		rsp, err := client.UpdateGlobalVariableWithResponse(ctx, variableID, body)
-		if err != nil {
-			return sdk.Variable{}, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.Variable{}, &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.JSON200 == nil {
-			return sdk.Variable{}, fmt.Errorf("expected 200 response when updating global variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, nil
+		rsp, err = client.UpdateGlobalVariable(ctx, variableID, body)
 	case variableScopeOrganization:
-		rsp, err := client.UpdateOrganizationVariableWithResponse(ctx, data.OrgName.ValueString(), variableID, body)
-		if err != nil {
-			return sdk.Variable{}, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.Variable{}, &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.JSON200 == nil {
-			return sdk.Variable{}, fmt.Errorf("expected 200 response when updating organization variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, nil
+		rsp, err = client.UpdateOrganizationVariable(ctx, data.OrgName.ValueString(), variableID, body)
 	case variableScopeApp:
-		rsp, err := client.UpdateAppVariableWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID, body)
-		if err != nil {
-			return sdk.Variable{}, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.Variable{}, &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.JSON200 == nil {
-			return sdk.Variable{}, fmt.Errorf("expected 200 response when updating app variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, nil
+		rsp, err = client.UpdateAppVariable(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID, body)
 	default:
-		rsp, err := client.UpdateAppJobVariableWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID, body)
-		if err != nil {
-			return sdk.Variable{}, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.Variable{}, &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.JSON200 == nil {
-			return sdk.Variable{}, fmt.Errorf("expected 200 response when updating job variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, nil
+		rsp, err = client.UpdateAppJobVariable(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID, body)
 	}
+	return readAPIData[sdk.Variable](variableTarget(data, variableID), rsp, err)
 }
 
 func deleteVariableByScope(ctx context.Context, client *sdk.ClientWithResponses, data VariableResourceModel, variableID openapi_types.UUID) error {
+	var rsp *http.Response
+	var err error
 	switch normalizeVariableScope(data.Scope.ValueString()) {
 	case variableScopeGlobal:
-		rsp, err := client.DeleteGlobalVariableWithResponse(ctx, variableID)
-		if err != nil {
-			return err
-		}
-		if rsp.JSON404 != nil {
-			return &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-			return fmt.Errorf("expected 200/204 response when deleting global variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return nil
+		rsp, err = client.DeleteGlobalVariable(ctx, variableID)
 	case variableScopeOrganization:
-		rsp, err := client.DeleteOrganizationVariableWithResponse(ctx, data.OrgName.ValueString(), variableID)
-		if err != nil {
-			return err
-		}
-		if rsp.JSON404 != nil {
-			return &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-			return fmt.Errorf("expected 200/204 response when deleting organization variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return nil
+		rsp, err = client.DeleteOrganizationVariable(ctx, data.OrgName.ValueString(), variableID)
 	case variableScopeApp:
-		rsp, err := client.DeleteAppVariableWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID)
-		if err != nil {
-			return err
-		}
-		if rsp.JSON404 != nil {
-			return &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-			return fmt.Errorf("expected 200/204 response when deleting app variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return nil
+		rsp, err = client.DeleteAppVariable(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID)
 	default:
-		rsp, err := client.DeleteAppJobVariableWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID)
-		if err != nil {
-			return err
-		}
-		if rsp.JSON404 != nil {
-			return &variableNotFoundError{scope: data.Scope.ValueString(), id: variableID.String()}
-		}
-		if rsp.StatusCode() != http.StatusNoContent && rsp.StatusCode() != http.StatusOK {
-			return fmt.Errorf("expected 200/204 response when deleting job variable %q, got %s", variableID.String(), rsp.Status())
-		}
-		return nil
+		rsp, err = client.DeleteAppJobVariable(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID)
 	}
+	return deleteAPIResource(variableTarget(data, variableID), rsp, err, http.StatusOK, http.StatusNoContent)
 }
 
 func getVariableDefaultValueByScope(ctx context.Context, client *sdk.ClientWithResponses, data VariableResourceModel, variableID openapi_types.UUID) (*sdk.VariableValue, error) {
+	var rsp *http.Response
+	var err error
 	switch normalizeVariableScope(data.Scope.ValueString()) {
 	case variableScopeGlobal:
-		rsp, err := client.GetGlobalVariableDefaultValueWithResponse(ctx, variableID)
-		if err != nil {
-			return nil, err
-		}
-		if rsp.JSON404 != nil {
-			return nil, nil
-		}
-		if rsp.JSON200 == nil {
-			return nil, fmt.Errorf("expected 200 response when reading global variable default value %q, got %s", variableID.String(), rsp.Status())
-		}
-		return &rsp.JSON200.Data, nil
+		rsp, err = client.GetGlobalVariableDefaultValue(ctx, variableID)
 	case variableScopeOrganization:
-		rsp, err := client.GetOrganizationVariableDefaultValueWithResponse(ctx, data.OrgName.ValueString(), variableID)
-		if err != nil {
-			return nil, err
-		}
-		if rsp.JSON404 != nil {
-			return nil, nil
-		}
-		if rsp.JSON200 == nil {
-			return nil, fmt.Errorf("expected 200 response when reading organization variable default value %q, got %s", variableID.String(), rsp.Status())
-		}
-		return &rsp.JSON200.Data, nil
+		rsp, err = client.GetOrganizationVariableDefaultValue(ctx, data.OrgName.ValueString(), variableID)
 	case variableScopeApp:
-		rsp, err := client.GetAppVariableDefaultValueWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID)
-		if err != nil {
-			return nil, err
-		}
-		if rsp.JSON404 != nil {
-			return nil, nil
-		}
-		if rsp.JSON200 == nil {
-			return nil, fmt.Errorf("expected 200 response when reading app variable default value %q, got %s", variableID.String(), rsp.Status())
-		}
-		return &rsp.JSON200.Data, nil
+		rsp, err = client.GetAppVariableDefaultValue(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID)
 	default:
-		rsp, err := client.GetAppJobVariableDefaultValueWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID)
-		if err != nil {
-			return nil, err
-		}
-		if rsp.JSON404 != nil {
-			return nil, nil
-		}
-		if rsp.JSON200 == nil {
-			return nil, fmt.Errorf("expected 200 response when reading job variable default value %q, got %s", variableID.String(), rsp.Status())
-		}
-		return &rsp.JSON200.Data, nil
+		rsp, err = client.GetAppJobVariableDefaultValue(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID)
 	}
+	target := "default value for " + variableTarget(data, variableID)
+	value, err := readAPIData[sdk.VariableValue](target, rsp, err)
+	if isAPINotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &value, nil
 }
 
 func upsertVariableDefaultValueByScope(ctx context.Context, client *sdk.ClientWithResponses, data VariableResourceModel, variableID openapi_types.UUID, value string) (*sdk.VariableValue, error) {
@@ -1173,31 +1038,19 @@ func listConfiguredVariableEnvironmentValues(ctx context.Context, client *sdk.Cl
 }
 
 func getVariableEnvironmentValue(ctx context.Context, client *sdk.ClientWithResponses, data VariableResourceModel, variableID openapi_types.UUID, envSlug string) (sdk.VariableValue, bool, error) {
+	var rsp *http.Response
+	var err error
 	if normalizeVariableScope(data.Scope.ValueString()) == variableScopeApp {
-		rsp, err := client.GetAppVariableEnvValueWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID, envSlug)
-		if err != nil {
-			return sdk.VariableValue{}, false, err
-		}
-		if rsp.JSON404 != nil {
-			return sdk.VariableValue{}, false, nil
-		}
-		if rsp.JSON200 == nil {
-			return sdk.VariableValue{}, false, fmt.Errorf("expected 200 response when reading app variable environment value %q for variable %q, got %s", envSlug, variableID.String(), rsp.Status())
-		}
-		return rsp.JSON200.Data, true, nil
+		rsp, err = client.GetAppVariableEnvValue(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), variableID, envSlug)
+	} else {
+		rsp, err = client.GetAppJobVariableEnvValue(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID, envSlug)
 	}
-
-	rsp, err := client.GetAppJobVariableEnvValueWithResponse(ctx, data.OrgName.ValueString(), data.AppSlug.ValueString(), data.JobSlug.ValueString(), variableID, envSlug)
-	if err != nil {
-		return sdk.VariableValue{}, false, err
-	}
-	if rsp.JSON404 != nil {
+	target := fmt.Sprintf("environment %q value for %s", envSlug, variableTarget(data, variableID))
+	value, err := readAPIData[sdk.VariableValue](target, rsp, err)
+	if isAPINotFound(err) {
 		return sdk.VariableValue{}, false, nil
 	}
-	if rsp.JSON200 == nil {
-		return sdk.VariableValue{}, false, fmt.Errorf("expected 200 response when reading job variable environment value %q for variable %q, got %s", envSlug, variableID.String(), rsp.Status())
-	}
-	return rsp.JSON200.Data, true, nil
+	return value, err == nil, err
 }
 
 func deleteRemovedVariableEnvironmentValues(ctx context.Context, client *sdk.ClientWithResponses, plan, state VariableResourceModel, variableID openapi_types.UUID) error {

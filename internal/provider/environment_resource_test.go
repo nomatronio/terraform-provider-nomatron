@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -50,6 +49,8 @@ func TestEnvironmentResource_Schema(t *testing.T) {
 	r.Schema(context.Background(), resource.SchemaRequest{}, resp)
 
 	attrs := resp.Schema.Attributes
+	assertResourceBoolAttribute(t, attrs, "fork_plans_allowed", false, true, true)
+	assertResourceBoolAttribute(t, attrs, "fork_plans_effective", false, false, true)
 
 	assertResourceStringAttribute(t, attrs, "org_name", true, false, false, false)
 	assertResourceStringAttribute(t, attrs, "app_slug", true, false, false, false)
@@ -166,18 +167,6 @@ func TestParseEnvironmentImportID_Invalid(t *testing.T) {
 
 	if _, _, _, err := parseEnvironmentImportID("platform/payments/web/prod"); err == nil {
 		t.Fatal("expected invalid import id to fail")
-	}
-}
-
-func TestEnvironmentNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &environmentNotFoundError{orgName: "platform", appSlug: "payments", environmentSlug: "prod"}
-	if !isEnvironmentNotFound(err) {
-		t.Fatal("expected environmentNotFoundError to be recognized")
-	}
-	if isEnvironmentNotFound(errors.New("other")) {
-		t.Fatal("expected non-environment error to be ignored")
 	}
 }
 

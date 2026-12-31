@@ -6,4 +6,6 @@ resource "nomatron_environment" "example" {
   cluster_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   namespace  = "payments-prod"
   priority   = 100
+
+  fork_plans_allowed = false
 }

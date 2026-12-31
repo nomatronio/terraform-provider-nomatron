@@ -22,6 +22,7 @@ func NewApplicationDataSource() datasource.DataSource {
 }
 
 type ApplicationDataSourceModel struct {
+	applicationPlanModel
 	OrgName        types.String `tfsdk:"org_name"`
 	Slug           types.String `tfsdk:"slug"`
 	ID             types.String `tfsdk:"id"`
@@ -99,6 +100,31 @@ func (d *ApplicationDataSource) Schema(ctx context.Context, req datasource.Schem
 			"vcs_github_id": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "GitHub App integration ID when connected.",
+			},
+			"comment_plans_enabled": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether comment-triggered plans are enabled in the application settings.",
+			},
+			"comment_plan_environments": schema.SetAttribute{
+				Computed:            true,
+				ElementType:         types.StringType,
+				MarkdownDescription: "Environment slugs allowed for comment-triggered plans.",
+			},
+			"comment_plan_forks_enabled": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether comment-triggered plans from forks are allowed in the application settings.",
+			},
+			"comment_plans_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether comment-triggered plans are in effect, as reported by Nomatron.",
+			},
+			"comment_plan_environments_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether the comment plan environment allowlist is in effect, as reported by Nomatron.",
+			},
+			"comment_plan_forks_effective": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether comment-triggered plans from forks are in effect, as reported by Nomatron.",
 			},
 			"created_at": schema.StringAttribute{
 				Computed:            true,
@@ -203,21 +229,22 @@ func flattenApplicationDataSource(base ApplicationDataSourceModel, app sdk.App) 
 	}
 
 	return ApplicationDataSourceModel{
-		OrgName:        base.OrgName,
-		Slug:           base.Slug,
-		ID:             types.StringValue(app.Id.String()),
-		Name:           types.StringValue(app.Name),
-		Description:    description,
-		ClusterID:      types.StringValue(app.ClusterId.String()),
-		RepoURL:        types.StringValue(app.RepoUrl),
-		GitProvider:    types.StringValue(string(app.GitProvider)),
-		Ref:            ref,
-		TriggerMode:    triggerMode,
-		TagPatternType: tagPatternType,
-		TagPattern:     tagPattern,
-		VcsGitHubID:    vcsGitHubID,
-		CreatedAt:      createdAt,
-		UpdatedAt:      updatedAt,
-		UpdatedBy:      updatedBy,
+		applicationPlanModel: applicationPlanFromApp(app),
+		OrgName:              base.OrgName,
+		Slug:                 base.Slug,
+		ID:                   types.StringValue(app.Id.String()),
+		Name:                 types.StringValue(app.Name),
+		Description:          description,
+		ClusterID:            types.StringValue(app.ClusterId.String()),
+		RepoURL:              types.StringValue(app.RepoUrl),
+		GitProvider:          types.StringValue(string(app.GitProvider)),
+		Ref:                  ref,
+		TriggerMode:          triggerMode,
+		TagPatternType:       tagPatternType,
+		TagPattern:           tagPattern,
+		VcsGitHubID:          vcsGitHubID,
+		CreatedAt:            createdAt,
+		UpdatedAt:            updatedAt,
+		UpdatedBy:            updatedBy,
 	}
 }
