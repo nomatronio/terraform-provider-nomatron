@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,9 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	helperresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/nomatronio/nomatron/pkg/api/sdk"
 )
@@ -134,7 +137,12 @@ func TestApprovalCommentUpdate(t *testing.T) {
 	plan.DefaultRule.RequireComment = types.BoolNull()
 	plan.DefaultRule.CommentHint = types.StringNull()
 	plan.EnvironmentRules[0].CommentPattern = types.StringNull()
-	preserveApprovalComments(&plan, prior)
+	config := plan
+	config.EnvironmentRules = append([]JobApprovalPolicyEnvironmentRuleModel(nil), plan.EnvironmentRules...)
+	plan.DefaultRule.RequireComment = types.BoolUnknown()
+	plan.DefaultRule.CommentHint = types.StringUnknown()
+	plan.EnvironmentRules[0].CommentPattern = types.StringUnknown()
+	preserveApprovalSettings(&plan, config, prior)
 	body, _, diags := buildUpsertApprovalPolicyBodyWithEnvironmentNames(ctx, plan, map[string]string{connectionTestID: "prod"}, ids)
 	if diags.HasError() {
 		t.Fatal(diags)
@@ -176,7 +184,7 @@ func TestDestroyApplyRequest(t *testing.T) {
 	}
 }
 
-func TestApprovalPolicyUpdatePreservesCommentSettings(t *testing.T) {
+func TestApprovalPolicyUpdatePreservesApproversAndComments(t *testing.T) {
 	var policy approvalPolicyDTO
 	var mu sync.Mutex
 	server := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +206,19 @@ func TestApprovalPolicyUpdatePreservesCommentSettings(t *testing.T) {
 				t.Error(err)
 			}
 			if body.DefaultRule.RequiredApprovals != 0 {
+				if policy.Version == 1 && (body.DefaultRule.RequiredApprovals != 2 || len(body.EnvironmentRules) != 1 || body.EnvironmentRules[0].RequiredApprovals != 2) {
+					t.Error("approval counts were not updated")
+				}
+				checkApprovers := func(label string, got approvalPolicyApproversDTO, users []string, group string) {
+					// The third PUT explicitly clears users while still omitting groups.
+					if policy.Version == 2 {
+						users = []string{}
+					}
+					if got.Users == nil || !slices.Equal(got.Users, users) || !slices.Equal(got.Groups, []string{group}) {
+						t.Errorf("PUT %d %s approvers = %#v, want users %v and group %s", policy.Version+1, label, got, users, group)
+					}
+				}
+				checkApprovers("default", body.DefaultRule.Approvers, []string{"alice", "bob"}, "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa")
 				if !body.DefaultRule.RequireComment || body.DefaultRule.CommentPattern == nil || *body.DefaultRule.CommentPattern != "^ok" || body.DefaultRule.CommentHint == nil || *body.DefaultRule.CommentHint != "Explain" {
 					t.Error("default comments missing")
 				}
@@ -205,6 +226,7 @@ func TestApprovalPolicyUpdatePreservesCommentSettings(t *testing.T) {
 					t.Error("environment rule missing")
 				} else {
 					env := body.EnvironmentRules[0]
+					checkApprovers("production", env.Approvers, []string{"bob", "carol"}, "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb")
 					if env.Environment != "production" || !env.RequireComment || env.CommentPattern == nil || *env.CommentPattern != "^ready" || env.CommentHint == nil || *env.CommentHint != "Give reason" {
 						t.Error("production comments missing")
 					}
@@ -231,13 +253,11 @@ resource "nomatron_approval_policy" "example" {
  app_slug = "app"
  default_rule = {
  required_approvals = %d
- users = ["alice","bob"]
  %s
  }
  environment_rules = [{
  environment_id = %q
- required_approvals = 1
- users = ["bob"]
+ required_approvals = %d
  %s
  }]
 }
@@ -246,8 +266,108 @@ data "nomatron_approval_policy" "example" {
  app_slug = "app"
  depends_on = [nomatron_approval_policy.example]
 }
-`, server.URL, count, def, connectionTestID, env),
+`, server.URL, count, def, connectionTestID, count, env),
 			Check: helperresource.ComposeTestCheckFunc(helperresource.TestCheckResourceAttr("data.nomatron_approval_policy.example", "default_rule.comment_hint", "Explain"), helperresource.TestCheckResourceAttr("nomatron_approval_policy.example", "environment_rules.0.comment_pattern", "^ready"))}
 	}
-	helperresource.UnitTest(t, currentServerTestCase(step(1, `require_comment=true, comment_pattern="^ok", comment_hint="Explain"`, `require_comment=true, comment_pattern="^ready", comment_hint="Give reason"`), step(2, "", "")))
+	helperresource.UnitTest(t, currentServerTestCase(
+		step(1, `users=["alice","bob"], groups=["aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"], require_comment=true, comment_pattern="^ok", comment_hint="Explain"`,
+			`users=["bob","carol"], groups=["bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"], require_comment=true, comment_pattern="^ready", comment_hint="Give reason"`),
+		step(2, "", ""),
+		step(1, "users = []", "users = []"),
+	))
+}
+
+func TestApprovalCreateDistinguishesOmittedAndEmptyLists(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		list types.List
+		want string
+	}{
+		{"omitted", types.ListNull(types.StringType), `{}`},
+		{"computed", types.ListUnknown(types.StringType), `{}`},
+		{"cleared", types.ListValueMust(types.StringType, nil), `{"users":[],"groups":[]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rule, diags := buildUpsertApprovalRule(t.Context(), JobApprovalPolicyRuleModel{Users: tt.list, Groups: tt.list})
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			b, err := json.Marshal(rule.Approvers)
+			if err != nil || string(b) != tt.want {
+				t.Fatalf("approvers = %s, want %s (%v)", b, tt.want, err)
+			}
+		})
+	}
+}
+
+func TestVCSBaseURLValidation(t *testing.T) {
+	server := providerserver.NewProtocol6(New("test")())()
+	for _, tc := range []struct {
+		url     string
+		invalid bool
+	}{
+		{"https://git.example.com", false},
+		{"https://alice:private-value@git.example.com", true},
+		{"https://alice@git.example.com", true},
+		{"alice:private-value@git.example.com", true},
+	} {
+		result, err := server.ValidateResourceConfig(t.Context(), &tfprotov6.ValidateResourceConfigRequest{TypeName: "nomatron_vcs_connection", Config: planSettingsTestJSON(t, map[string]any{
+			"name": "test", "auth_type": "token", "git_provider": "gitlab", "base_url": tc.url,
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rejected := false
+		for _, diag := range result.Diagnostics {
+			if diag.Severity != tfprotov6.DiagnosticSeverityError {
+				continue
+			}
+			msg := diag.Summary + diag.Detail
+			if strings.Contains(msg, "alice") || strings.Contains(msg, "private-value") {
+				t.Fatal("credential leaked in diagnostic")
+			}
+			if !strings.Contains(msg, "base_url") {
+				t.Fatal(msg)
+			}
+			rejected = true
+		}
+		if rejected != tc.invalid {
+			t.Errorf("expected rejection %v, got %v", tc.invalid, rejected)
+		}
+	}
+}
+
+func TestApprovalApproversFollowEnvironmentID(t *testing.T) {
+	users, diags := types.ListValueFrom(t.Context(), types.StringType, []string{"alice"})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	groups, diags := types.ListValueFrom(t.Context(), types.StringType, []string{connectionTestID})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	id := types.StringValue(connectionTestID)
+	other := types.StringValue("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa")
+	prior := JobApprovalPolicyResourceModel{
+		DefaultRule: JobApprovalPolicyRuleModel{Users: users, Groups: groups},
+		EnvironmentRules: []JobApprovalPolicyEnvironmentRuleModel{
+			{EnvironmentID: other},
+			{EnvironmentID: id, Users: users, Groups: groups},
+		},
+	}
+	plan := JobApprovalPolicyResourceModel{
+		DefaultRule: JobApprovalPolicyRuleModel{Users: types.ListNull(types.StringType), Groups: types.ListUnknown(types.StringType)},
+		EnvironmentRules: []JobApprovalPolicyEnvironmentRuleModel{
+			{EnvironmentID: id, Users: types.ListUnknown(types.StringType), Groups: types.ListNull(types.StringType)},
+			{EnvironmentID: other},
+		},
+	}
+	preserveApprovalSettings(&plan, JobApprovalPolicyResourceModel{}, prior)
+	env := plan.EnvironmentRules[0]
+	if !plan.DefaultRule.Users.Equal(users) || !plan.DefaultRule.Groups.Equal(groups) || !env.Users.Equal(users) || !env.Groups.Equal(groups) {
+		t.Fatal("missing approvers after reordering environment rules")
+	}
+	if !plan.EnvironmentRules[1].Users.IsNull() || !plan.EnvironmentRules[1].Groups.IsNull() {
+		t.Fatal("approvers moved to another environment")
+	}
 }

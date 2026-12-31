@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -18,6 +19,21 @@ import (
 )
 
 type VCSConnectionResource struct{ resourceClient }
+
+var _ resource.ResourceWithValidateConfig = &VCSConnectionResource{}
+
+func (r *VCSConnectionResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var baseURL types.String
+	key := path.Root("base_url")
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, key, &baseURL)...)
+	if resp.Diagnostics.HasError() || baseURL.IsUnknown() || baseURL.IsNull() {
+		return
+	}
+	parsed, err := url.Parse(strings.TrimSpace(baseURL.ValueString()))
+	if err != nil || parsed.User != nil || parsed.Opaque != "" {
+		resp.Diagnostics.AddAttributeError(key, "Invalid VCS base_url", "Provide an instance URL without a username or password. Use the write-only credential arguments for authentication.")
+	}
+}
 
 func NewVCSConnectionResource() resource.Resource { return &VCSConnectionResource{} }
 

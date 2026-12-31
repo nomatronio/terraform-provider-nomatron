@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/nomatronio/nomatron/pkg/api/sdk"
 )
@@ -81,8 +82,8 @@ type approvalPolicyEnvironmentDTO struct {
 }
 
 type approvalPolicyApproversDTO struct {
-	Users  []string `json:"users"`
-	Groups []string `json:"groups"`
+	Users  []string `json:"users,omitzero"`
+	Groups []string `json:"groups,omitzero"`
 }
 
 func (r *JobApprovalPolicyResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -151,7 +152,7 @@ func (r *JobApprovalPolicyResource) Configure(ctx context.Context, req resource.
 func (r *JobApprovalPolicyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan JobApprovalPolicyResourceModel
 
-	resp.Diagnostics.Append(req.Config.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(readApprovalPlan(ctx, req.Plan, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -230,7 +231,7 @@ func (r *JobApprovalPolicyResource) Read(ctx context.Context, req resource.ReadR
 func (r *JobApprovalPolicyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan JobApprovalPolicyResourceModel
 
-	resp.Diagnostics.Append(req.Config.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(readApprovalPlan(ctx, req.Plan, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -240,12 +241,13 @@ func (r *JobApprovalPolicyResource) Update(ctx context.Context, req resource.Upd
 		return
 	}
 
-	var prior JobApprovalPolicyResourceModel
+	var prior, config JobApprovalPolicyResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	preserveApprovalComments(&plan, prior)
+	preserveApprovalSettings(&plan, config, prior)
 
 	body, envIDsByName, diags := buildUpsertApprovalPolicyBody(ctx, r.client, plan)
 	resp.Diagnostics.Append(diags...)
@@ -379,14 +381,7 @@ func buildUpsertApprovalPolicyBodyWithEnvironmentNames(ctx context.Context, plan
 			diags.AddError("Invalid Environment ID", fmt.Sprintf("environment %q was not found in app %q", envID.String(), plan.AppSlug.ValueString()))
 			return approvalPolicyDTO{}, nil, diags
 		}
-		upsertRule, ruleDiags := buildUpsertApprovalRule(ctx, JobApprovalPolicyRuleModel{
-			RequireComment:    rule.RequireComment,
-			CommentPattern:    rule.CommentPattern,
-			CommentHint:       rule.CommentHint,
-			RequiredApprovals: rule.RequiredApprovals,
-			Users:             rule.Users,
-			Groups:            rule.Groups,
-		})
+		upsertRule, ruleDiags := buildUpsertApprovalRule(ctx, rule.asRule())
 		diags.Append(ruleDiags...)
 		if diags.HasError() {
 			return approvalPolicyDTO{}, nil, diags
@@ -416,12 +411,6 @@ func buildUpsertApprovalRule(ctx context.Context, rule JobApprovalPolicyRuleMode
 	diags.Append(groupDiags...)
 	if diags.HasError() {
 		return approvalPolicyRuleDTO{}, diags
-	}
-	if users == nil {
-		users = []string{}
-	}
-	if groups == nil {
-		groups = []string{}
 	}
 
 	return approvalPolicyRuleDTO{
@@ -546,26 +535,11 @@ func approvalPolicyEnvironmentIDFromBase(base JobApprovalPolicyResourceModel, en
 func approvalPolicyEnvironmentRuleFromBase(base JobApprovalPolicyResourceModel, environmentID string) JobApprovalPolicyRuleModel {
 	for _, rule := range base.EnvironmentRules {
 		if rule.EnvironmentID.ValueString() == environmentID {
-			return JobApprovalPolicyRuleModel{
-				RequireComment:    rule.RequireComment,
-				CommentPattern:    rule.CommentPattern,
-				CommentHint:       rule.CommentHint,
-				RequiredApprovals: rule.RequiredApprovals,
-				Users:             rule.Users,
-				Groups:            rule.Groups,
-			}
+			return rule.asRule()
 		}
 	}
 	if len(base.EnvironmentRules) == 1 {
-		rule := base.EnvironmentRules[0]
-		return JobApprovalPolicyRuleModel{
-			RequireComment:    rule.RequireComment,
-			CommentPattern:    rule.CommentPattern,
-			CommentHint:       rule.CommentHint,
-			RequiredApprovals: rule.RequiredApprovals,
-			Users:             rule.Users,
-			Groups:            rule.Groups,
-		}
+		return base.EnvironmentRules[0].asRule()
 	}
 	return JobApprovalPolicyRuleModel{}
 }
@@ -615,28 +589,52 @@ func jobApprovalPolicyEnvironmentRuleResourceAttributes() map[string]schema.Attr
 	return attrs
 }
 
-// The API replaces all rules. Keep omitted comment settings on existing rules,
-// matching by environment ID even if the configuration reordered the list.
-func preserveApprovalComments(plan *JobApprovalPolicyResourceModel, prior JobApprovalPolicyResourceModel) {
-	merge := func(required *types.Bool, pattern, hint *types.String, wasRequired types.Bool, wasPattern, wasHint types.String) {
-		if required.IsNull() {
-			*required = wasRequired
-			if hint.IsNull() {
-				*hint = wasHint
+// An omitted, computed environment_rules list can be unknown during apply.
+// Decode it as nil so an update can retain the prior rules. A known empty
+// list remains distinct and clears the overrides.
+func readApprovalPlan(ctx context.Context, plan tfsdk.Plan, model *JobApprovalPolicyResourceModel) diag.Diagnostics {
+	var rules types.List
+	key := path.Root("environment_rules")
+	diags := plan.GetAttribute(ctx, key, &rules)
+	if rules.IsUnknown() {
+		diags.Append(plan.SetAttribute(ctx, key, types.ListNull(rules.ElementType(ctx)))...)
+	}
+	if !diags.HasError() {
+		diags.Append(plan.Get(ctx, model)...)
+	}
+	return diags
+}
+
+// The server replaces all rules. A known empty approver list explicitly clears
+// that list. Only comment settings need configuration presence checks.
+func preserveApprovalSettings(plan *JobApprovalPolicyResourceModel, config, prior JobApprovalPolicyResourceModel) {
+	keepList := func(planned, old types.List) types.List {
+		if planned.IsNull() || planned.IsUnknown() {
+			return old
+		}
+		return planned
+	}
+	mergeComments := func(required *types.Bool, pattern, hint *types.String, configured, old JobApprovalPolicyRuleModel) {
+		if configured.RequireComment.IsNull() {
+			*required = old.RequireComment
+		}
+		if configured.CommentPattern.IsNull() {
+			*pattern = types.StringNull()
+			if required.ValueBool() {
+				*pattern = old.CommentPattern
 			}
 		}
-		if !required.ValueBool() {
-			return
-		}
-		if pattern.IsNull() {
-			*pattern = wasPattern
-		}
-		if hint.IsNull() {
-			*hint = wasHint
+		if configured.CommentHint.IsNull() {
+			*hint = types.StringNull()
+			if configured.RequireComment.IsNull() || required.ValueBool() {
+				*hint = old.CommentHint
+			}
 		}
 	}
 	rule, old := &plan.DefaultRule, prior.DefaultRule
-	merge(&rule.RequireComment, &rule.CommentPattern, &rule.CommentHint, old.RequireComment, old.CommentPattern, old.CommentHint)
+	rule.Users = keepList(rule.Users, old.Users)
+	rule.Groups = keepList(rule.Groups, old.Groups)
+	mergeComments(&rule.RequireComment, &rule.CommentPattern, &rule.CommentHint, config.DefaultRule, old)
 	if plan.EnvironmentRules == nil {
 		plan.EnvironmentRules = prior.EnvironmentRules
 		return
@@ -644,10 +642,28 @@ func preserveApprovalComments(plan *JobApprovalPolicyResourceModel, prior JobApp
 	for i := range plan.EnvironmentRules {
 		env := &plan.EnvironmentRules[i]
 		for _, prev := range prior.EnvironmentRules {
-			if env.EnvironmentID.Equal(prev.EnvironmentID) {
-				merge(&env.RequireComment, &env.CommentPattern, &env.CommentHint, prev.RequireComment, prev.CommentPattern, prev.CommentHint)
-				break
+			if !env.EnvironmentID.Equal(prev.EnvironmentID) {
+				continue
 			}
+			env.Users = keepList(env.Users, prev.Users)
+			env.Groups = keepList(env.Groups, prev.Groups)
+			var configured JobApprovalPolicyEnvironmentRuleModel
+			if i < len(config.EnvironmentRules) {
+				configured = config.EnvironmentRules[i]
+			}
+			mergeComments(&env.RequireComment, &env.CommentPattern, &env.CommentHint, configured.asRule(), prev.asRule())
+			break
 		}
+	}
+}
+
+func (r JobApprovalPolicyEnvironmentRuleModel) asRule() JobApprovalPolicyRuleModel {
+	return JobApprovalPolicyRuleModel{
+		RequireComment:    r.RequireComment,
+		CommentPattern:    r.CommentPattern,
+		CommentHint:       r.CommentHint,
+		RequiredApprovals: r.RequiredApprovals,
+		Users:             r.Users,
+		Groups:            r.Groups,
 	}
 }
